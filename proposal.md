@@ -6,10 +6,10 @@
 
 | Name | Roll no. | GitHub |
 |---|---|---|
-| Saad Inam | F2024065300 | @github-handle |
-| Member 2 | F2024XXXXXXX | @github-handle |
-| Member 3 | F2024XXXXXXX | @github-handle |
-| Member 4 | F2024XXXXXXX | @github-handle |
+| Taha Bin Talib | F20242661097 | @Taha-Bin-Talib |
+| Talha Irfan | F20242661096 | @talhairfan17 |
+| Rija Jabbar | F20242661053 | @R-con6 |
+| Duaa Ghafoor | F20242661092 | @duaa44 |
 
 ## Problem and users
 
@@ -61,20 +61,4 @@ The browser never talks to `bookingd` directly. The backend and core run in one 
 Hosting on Vercel and Render instead of Docker was approved by the instructor.
 
 ## Risks
-
-1. **Render free tier:** services sleep after 15 minutes idle (about a minute to wake), and free Postgres expires after 30 days. **Fallback:** the core rebuilds state from the database; we wake the URL before demos, create the database in Sprint 2 and keep `pg_dump` backups (Neon as backup host).
-2. **Race or deadlock bugs in the core.** **Fallback:** ThreadSanitizer and valgrind in CI; single-resource booking first, Banker's after; the 500-request load script runs in CI.
-
-## Sprint 1 plan
-
-Milestone: **Sprint 1 · Scrum Master: Saad Inam**: `https://github.com/<org>/campusbook/milestone/1`. Goal: `bookingd` builds with `make`, runs from the terminal on sample input with 0 double bookings, CI green, tag `v0.1`.
-
-| Story | Points | Owner |
-|---|---|---|
-| #1 Socket daemon accepts JSON requests | 5 | Saad Inam |
-| #2 Thread pool with bounded job queue | 5 | Member 2 |
-| #3 Per-resource locking, ordered multi-lock | 5 | Member 3 |
-| #4 Load script + `--no-locks` comparison | 3 | Member 4 |
-| #5 Makefile + GitHub Actions CI | 2 | Member 2 |
-
-Full backlog with acceptance criteria: `docs/backlog.md` (also entered as issues on the board).
+1. **Race or deadlock bugs in the core.** **Fallback:** ThreadSanitizer and valgrind in CI; single-resource booking first, Banker's after; the 500-request load script runs in CI.
