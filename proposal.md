@@ -8,7 +8,7 @@
 |---|---|---|
 | Taha Bin Talib | F20242661097 | @Taha-Bin-Talib |
 | Talha Irfan | F20242661096 | @talhairfan17 |
-| Rija Jabbar | F20242661053 | @R-con6 |
+| Rija Jabbar | F20242661053 | @Rija-Jabbar |
 | Duaa Ghafoor | F20242661092 | @duaa44 |
 
 ## Problem and users
