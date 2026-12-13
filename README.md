@@ -38,7 +38,7 @@ The heart of CampusBook is `bookingd`, a booking engine written in C++17 that ru
 
 ## Architecture
 
-![Architecture](docs/architecture.png)
+![Architecture](docs/screenshots/architecture.png)
 
 | Layer | What it does | Where it runs |
 |---|---|---|
