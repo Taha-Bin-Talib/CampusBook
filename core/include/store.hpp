@@ -3,7 +3,11 @@
 #ifndef CAMPUSBOOK_STORE_HPP
 #define CAMPUSBOOK_STORE_HPP
 
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 enum class Kind { LAB, EQUIPMENT };
@@ -40,7 +44,21 @@ class Store {
   Stats stats() const;
 
  private:
-  // M3 adds private members here (per-resource mutexes, slot usage, bookings, counters).
+  struct ResourceState {
+    explicit ResourceState(const Resource& value) : resource(value) {}
+    Resource resource;
+    mutable std::mutex mutex;
+    std::unordered_map<int, int> used;  // slot -> units in use
+  };
+
+  std::unordered_map<int, std::unique_ptr<ResourceState>> resources_;
+  std::unordered_map<long, BookRequest> bookings_;
+  mutable std::mutex bookingsMutex_;   // protects records only; never held during resource work
+  std::atomic<long> booked_{0};
+  std::atomic<long> refused_{0};
+  std::atomic<long> waitlisted_{0};
+  std::atomic<long> requests_{0};
+  bool locking_;
 };
 
 #endif  // CAMPUSBOOK_STORE_HPP
