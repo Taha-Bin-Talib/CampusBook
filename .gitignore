@@ -1,0 +1,29 @@
+# C++ core build output
+core/build/
+core/bookingd
+core/bookctl
+*.o
+
+# Node (backend, frontend, scripts)
+node_modules/
+npm-debug.log*
+
+# Next.js
+frontend/.next/
+frontend/out/
+.vercel/
+
+# Secrets: never commit these (commit .env.example instead)
+.env
+.env.*
+!.env.example
+
+# Database backups
+*.dump
+*.sql.gz
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
