@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install g++ and valgrind
+        run: sudo apt-get update && sudo apt-get install -y g++ make valgrind
+      - name: Build (warnings are errors)
+        run: make -C core
+      - name: Unit tests
+        run: make -C core test
+      - name: Valgrind leak check on the test binary
+        run: valgrind --leak-check=full --error-exitcode=1 core/build/run_tests
