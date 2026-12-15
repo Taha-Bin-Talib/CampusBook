@@ -1,0 +1,9 @@
+{"id":"r1","op":"PING"}
+{"id":"r2","op":"LOAD","resources":[{"id":1,"kind":"LAB","units":1,"restricted":false},{"id":2,"kind":"EQUIPMENT","units":5,"restricted":false}],"bookings":[]}
+{"id":"r3","op":"BOOK","bookingId":1,"groupId":"u1","slotStart":100,"slotEnd":104,"items":[{"resourceId":1,"units":1}],"waitlist":false}
+{"id":"r4","op":"BOOK","bookingId":2,"groupId":"u2","slotStart":102,"slotEnd":103,"items":[{"resourceId":1,"units":1}],"waitlist":false}
+{"id":"r5","op":"BOOK","bookingId":3,"groupId":"u2","slotStart":100,"slotEnd":102,"items":[{"resourceId":2,"units":3}],"waitlist":false}
+{"id":"r6","op":"QUERY","resourceId":2,"slotStart":99,"slotEnd":103}
+{"id":"r7","op":"CANCEL","bookingId":1}
+{"id":"r8","op":"BOOK","bookingId":4,"groupId":"u2","slotStart":102,"slotEnd":103,"items":[{"resourceId":1,"units":1}],"waitlist":false}
+{"id":"r9","op":"STATS"}
