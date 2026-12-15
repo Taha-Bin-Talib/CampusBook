@@ -121,10 +121,3 @@ Render's free plan sleeps after 15 minutes without traffic, so the first request
 - **Hosting:** Vercel, Render
 - **CI:** GitHub Actions (build, unit tests, ThreadSanitizer, API tests on every pull request)
 
-## AI usage
-
-| Task | Member | Tool | Used for |
-|---|---|---|---|
-| 1.4 Socket server, protocol and `bookctl` | Taha Bin Talib | Claude | Wrote the code and tests; reviewed and understood by Taha Bin Talib |
-
-Every line in this repository has been reviewed by the team, and each member can explain the code under their name.
