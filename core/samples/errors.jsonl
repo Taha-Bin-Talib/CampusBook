@@ -1,0 +1,7 @@
+this is not json
+{"op":"PING"}
+{"id":"e3","op":"DANCE"}
+{"id":"e4","op":"BOOK","bookingId":9,"groupId":"u1","slotStart":"soon","slotEnd":104,"items":[],"waitlist":false}
+{"id":"e5","op":"CANCEL","bookingId":12345}
+{"id":"e6","op":"QUERY","resourceId":99,"slotStart":0,"slotEnd":2}
+{"id":"e7","op":"PING"}
