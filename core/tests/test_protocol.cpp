@@ -105,6 +105,10 @@ TEST_CASE("protocol: LOAD, BOOK, clash, QUERY, CANCEL, STATS") {
   CHECK(r["stats"]["refused"] == 1);
   CHECK(r["stats"]["requests"] == 4);
   CHECK(r["stats"]["workers"] == 4);
+
+  // Bad booking input never becomes an INTERNAL error, whichever layer catches it.
+  CHECK(call(store, book(51, 42, 1, 10, 11))["error"]["code"] != "INTERNAL");
+  CHECK(call(store, book(52, 1, 0, 10, 11))["error"]["code"] != "INTERNAL");
 }
 
 TEST_CASE("protocol: LOAD restores existing bookings") {

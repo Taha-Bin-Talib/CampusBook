@@ -30,6 +30,30 @@ std::vector<Item> normalizeItems(const std::vector<Item>& items) {
 }
 }  // namespace
 
+namespace {
+// In normal mode the caller already holds the resource's mutex, so these just
+// read or write the slot table. In --no-locks mode they lock the mutex for
+// this ONE access only. That keeps the demo's race real (the "is it free?"
+// check and the "mark it booked" write are still separate steps, so two
+// requests can both pass the check), but stops two threads from writing the
+// same unordered_map at the same moment, which is undefined behaviour and can
+// crash the daemon instead of just double-booking.
+int usedAt(const std::unordered_map<int, int>& used, std::mutex& mu, bool alreadyLocked, int slot) {
+  std::unique_lock<std::mutex> lock(mu, std::defer_lock);
+  if (!alreadyLocked) lock.lock();
+  const auto found = used.find(slot);
+  return found == used.end() ? 0 : found->second;
+}
+
+void addUsed(std::unordered_map<int, int>& used, std::mutex& mu, bool alreadyLocked, int slot, int delta) {
+  std::unique_lock<std::mutex> lock(mu, std::defer_lock);
+  if (!alreadyLocked) lock.lock();
+  int& value = used[slot];
+  value += delta;
+  if (value <= 0) used.erase(slot);
+}
+}  // namespace
+
 Store::Store(bool locking) : locking_(locking) {}
 
 void Store::load(const std::vector<Resource>& resources,
@@ -95,16 +119,18 @@ BookResult Store::book(const BookRequest& req) {
   }
   const std::vector<Item> items = normalizeItems(req.items);
   if (items.empty()) {
-    return refuse("NO_ITEMS");
+    throw std::invalid_argument("booking has no items");  // protocol: BAD_REQUEST
   }
 
   std::vector<ResourceState*> states;
   states.reserve(items.size());
   for (const Item& item : items) {
+    if (item.units <= 0) {
+      throw std::invalid_argument("units must be at least 1");  // protocol: BAD_REQUEST
+    }
     const auto found = resources_.find(item.resourceId);
-    if (item.units <= 0 || found == resources_.end() ||
-        item.units > found->second->resource.units) {
-      return refuse("INVALID_RESOURCE_OR_UNITS");
+    if (found == resources_.end()) {
+      throw std::out_of_range("unknown resource id");  // protocol: UNKNOWN_RESOURCE
     }
     states.push_back(found->second.get());
   }
@@ -120,12 +146,13 @@ BookResult Store::book(const BookRequest& req) {
 
   // Check all requested slots before changing any resource: this is all-or-nothing.
   for (std::size_t i = 0; i < items.size(); ++i) {
-    const ResourceState& state = *states[i];
+    ResourceState& state = *states[i];
     for (int slot = req.slotStart; slot < req.slotEnd; ++slot) {
-      const auto found = state.used.find(slot);
-      const int inUse = found == state.used.end() ? 0 : found->second;
+      const int inUse = usedAt(state.used, state.mutex, locking_, slot);
       if (inUse + items[i].units > state.resource.units) {
-        return refuse(req.waitlist ? "WAITLIST_NOT_IMPLEMENTED" : "FULL");
+        if (req.waitlist) return refuse("WAITLIST_NOT_IMPLEMENTED");  // Sprint 3 (M1)
+        // Contract reasons (AGENTS.md 5.3): a lab is taken, a pool is short.
+        return refuse(state.resource.kind == Kind::LAB ? "SLOT_TAKEN" : "INSUFFICIENT_UNITS");
       }
     }
   }
@@ -140,7 +167,7 @@ BookResult Store::book(const BookRequest& req) {
   for (std::size_t i = 0; i < items.size(); ++i) {
     ResourceState& state = *states[i];
     for (int slot = req.slotStart; slot < req.slotEnd; ++slot) {
-      state.used[slot] += items[i].units;
+      addUsed(state.used, state.mutex, locking_, slot, items[i].units);
     }
   }
 
@@ -158,11 +185,7 @@ BookResult Store::book(const BookRequest& req) {
     for (std::size_t i = 0; i < items.size(); ++i) {
       ResourceState& state = *states[i];
       for (int slot = req.slotStart; slot < req.slotEnd; ++slot) {
-        auto found = state.used.find(slot);
-        if (found != state.used.end()) {
-          found->second -= items[i].units;
-          if (found->second == 0) state.used.erase(found);
-        }
+        addUsed(state.used, state.mutex, locking_, slot, -items[i].units);
       }
     }
     return refuse("DUPLICATE_BOOKING_ID");
@@ -207,11 +230,7 @@ std::vector<long> Store::cancel(long bookingId) {
   for (std::size_t i = 0; i < items.size(); ++i) {
     ResourceState& state = *states[i];
     for (int slot = request.slotStart; slot < request.slotEnd; ++slot) {
-      const auto found = state.used.find(slot);
-      if (found != state.used.end()) {
-        found->second -= items[i].units;
-        if (found->second <= 0) state.used.erase(found);
-      }
+      addUsed(state.used, state.mutex, locking_, slot, -items[i].units);
     }
   }
   return {};
@@ -235,9 +254,10 @@ std::vector<SlotFree> Store::query(int resourceId, int slotStart, int slotEnd) {
     throw std::invalid_argument("invalid query range");
   }
 
+  // Always lock, even with --no-locks: query only reads, holds one mutex, and
+  // must not read the slot table while a booking thread is changing it.
   ResourceState& state = *found->second;
-  std::unique_lock<std::mutex> lock(state.mutex, std::defer_lock);
-  if (locking_) lock.lock();
+  std::lock_guard<std::mutex> lock(state.mutex);
 
   std::vector<SlotFree> result;
   result.reserve(static_cast<std::size_t>(slotEnd - slotStart));

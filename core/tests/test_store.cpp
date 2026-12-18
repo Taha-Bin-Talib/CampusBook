@@ -106,6 +106,44 @@ TEST_CASE("query reports free units for each slot") {
 }
 
 
+TEST_CASE("refusal reasons follow the contract") {
+  Store store(true);
+  store.load({{1, Kind::LAB, 1, false}, {2, Kind::EQUIPMENT, 3, false}}, {});
+  CHECK(store.book(request(1, {{1, 1}})).status == BookStatus::BOOKED);
+  CHECK(store.book(request(2, {{1, 1}})).reason == "SLOT_TAKEN");
+  CHECK(store.book(request(3, {{2, 2}})).status == BookStatus::BOOKED);
+  CHECK(store.book(request(4, {{2, 2}})).reason == "INSUFFICIENT_UNITS");
+  CHECK(store.book(request(5, {{2, 4}}, 8, 9)).reason == "INSUFFICIENT_UNITS");  // more than the pool holds
+}
+
+TEST_CASE("bad booking input throws so the protocol can reply with an error") {
+  Store store(true);
+  store.load({{1, Kind::LAB, 1, false}}, {});
+  CHECK_THROWS_AS(store.book(request(1, {{42, 1}})), std::out_of_range);    // UNKNOWN_RESOURCE
+  CHECK_THROWS_AS(store.book(request(2, {{1, 0}})), std::invalid_argument); // BAD_REQUEST
+  CHECK_THROWS_AS(store.book(request(3, {})), std::invalid_argument);       // BAD_REQUEST
+  CHECK(store.query(1, 4, 5).front().free == 1);  // nothing was reserved
+}
+
+TEST_CASE("--no-locks mode races on the booking logic but never corrupts memory") {
+  // Run under `make tsan`: the per-access locks mean ThreadSanitizer reports
+  // no data race, while the check-then-book race still lets several win.
+  Store store(false);
+  store.load({{1, Kind::LAB, 1, false}}, {});
+  std::atomic<int> successes{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 50; ++i) {
+    threads.emplace_back([&, i] {
+      if (store.book(request(i + 1, {{1, 1}})).status == BookStatus::BOOKED)
+        successes.fetch_add(1);
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  CHECK(successes.load() >= 1);  // usually more than 1: that is the demo
+  MESSAGE("--no-locks: " << successes.load() << " of 50 threads booked the same lab slot");
+  CHECK(store.stats().booked == successes.load());
+}
+
 #else
 
 int main() {

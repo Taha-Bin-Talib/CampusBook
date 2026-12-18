@@ -149,9 +149,13 @@ json opLoad(const json& req, Store& store) {
 json opBook(const json& req, Store& store) {
   const BookRequest r = getBookRequest(req, /*waitlistRequired=*/true);
   BookResult result;
-  {
+  try {
     std::shared_lock<std::shared_mutex> shared(gLoadLock);
     result = store.book(r);
+  } catch (const std::out_of_range& e) {
+    throw ProtocolError{"UNKNOWN_RESOURCE", e.what()};
+  } catch (const std::invalid_argument& e) {
+    bad(e.what());
   }
   json out = bookReply(result);
   out["bookingId"] = r.bookingId;

@@ -16,6 +16,10 @@ if (target !== "socket") {
     process.exit(1);
 }
 
+const SLOT_START = 60000;
+const TOTAL_BOOKINGS = 500;
+const TOTAL_SLOTS = 20;
+
 function sendRequest(request) {
     return new Promise((resolve, reject) => {
         const start = process.hrtime.bigint();
@@ -60,10 +64,19 @@ function percentile(values, percent) {
     return sorted[Math.max(0, index)];
 }
 
+// Requests for the same slot are sent back to back (25 in a row for slot 1,
+// then 25 for slot 2, ...). They then reach bookingd at nearly the same moment,
+// which is what exposes the race with --no-locks. Spreading them round-robin
+// (i % totalSlots) put 20 other requests between any two for the same slot,
+// so they never overlapped and --no-locks showed 0 double bookings.
+function slotForRequest(i) {
+    return SLOT_START + Math.floor(i / (TOTAL_BOOKINGS / TOTAL_SLOTS));
+}
+
 async function main() {
-    const slotStart = 60000;
-    const totalBookings = 500;
-    const totalSlots = 20;
+    const slotStart = SLOT_START;
+    const totalBookings = TOTAL_BOOKINGS;
+    const totalSlots = TOTAL_SLOTS;
 
     console.log("Starting CampusBook load test...");
 
@@ -84,7 +97,7 @@ async function main() {
     const requests = [];
 
     for (let i = 0; i < totalBookings; i++) {
-        const slot = slotStart + (i % totalSlots);
+        const slot = slotForRequest(i);
 
         requests.push(
             sendRequest({
@@ -119,7 +132,7 @@ async function main() {
         if (result.status === "BOOKED") {
             booked++;
 
-            const slot = slotStart + (i % totalSlots);
+            const slot = slotForRequest(i);
             slotBookings[slot] = (slotBookings[slot] || 0) + 1;
         } else if (result.status === "REFUSED") {
             refused++;
