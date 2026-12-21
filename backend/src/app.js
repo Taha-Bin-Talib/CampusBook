@@ -3,6 +3,7 @@
 import express from 'express';
 import { AppError, asyncHandler, notFound } from './lib/errors.js';
 import { resourcesRouter } from './routes/resources.js';
+import { createAuthRouter } from './routes/auth.js';
 
 function corsMiddleware(allowedOrigin) {
   return (req, res, next) => {
@@ -19,8 +20,7 @@ export function createApp(deps) {
   const {
     prisma,
     sendToCore,
-    // M3's requireAuth (task 2.2) is passed in from server.js once merged.
-    // Until then this pass-through keeps the routes reachable for development.
+    // M3's requireAuth (task 2.2), passed in from server.js. Tests may pass their own.
     requireAuth = (_req, _res, next) => next(),
     frontendOrigin = 'http://localhost:3000',
     coreTimeoutMs = 3000,
@@ -53,6 +53,9 @@ export function createApp(deps) {
       res.json({ ok: true, core });
     }),
   );
+
+  // Signup, login and /api/me (task 2.2). The router protects /api/me itself.
+  app.use('/api', createAuthRouter(async () => prisma));
 
   app.use('/api/resources', requireAuth, resourcesRouter({ prisma, sendToCore, coreTimeoutMs }));
 

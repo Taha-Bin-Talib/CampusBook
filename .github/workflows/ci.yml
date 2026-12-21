@@ -18,3 +18,24 @@ jobs:
         run: make -C core test
       - name: Valgrind leak check on the test binary
         run: valgrind --leak-check=full --error-exitcode=1 core/build/run_tests
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Generate Prisma client
+        run: npx prisma generate
+      - name: Lint
+        run: npm run lint
+      - name: Tests (no database needed; Prisma and the core are faked)
+        run: npm test
