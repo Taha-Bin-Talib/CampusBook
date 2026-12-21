@@ -1,9 +1,20 @@
-// Builds the Express app. Everything that talks to the outside world (database, core socket,
-// auth middleware) is passed in, so tests can run without PostgreSQL or bookingd.
+// Builds the Express app. Everything that talks to the outside world
+// (database, core socket, auth middleware) is passed in.
 import express from 'express';
+import swaggerUi from 'swagger-ui-express';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { AppError, asyncHandler, notFound } from './lib/errors.js';
 import { resourcesRouter } from './routes/resources.js';
 import { createAuthRouter } from './routes/auth.js';
+import { bookingsRouter } from './routes/bookings.js';
+
+// Load the OpenAPI YAML documentation.
+const openApiPath = fileURLToPath(
+  new URL('../openapi.yaml', import.meta.url),
+);
+const openApiDocument = readFileSync(openApiPath, 'utf8');
 
 function corsMiddleware(allowedOrigin) {
   return (req, res, next) => {
@@ -20,7 +31,7 @@ export function createApp(deps) {
   const {
     prisma,
     sendToCore,
-    // M3's requireAuth (task 2.2), passed in from server.js. Tests may pass their own.
+    // M3's requireAuth is passed in from server.js. Tests may pass their own.
     requireAuth = (_req, _res, next) => next(),
     frontendOrigin = 'http://localhost:3000',
     coreTimeoutMs = 3000,
@@ -31,57 +42,114 @@ export function createApp(deps) {
   app.use(express.json({ limit: '100kb' }));
   app.use(corsMiddleware(frontendOrigin));
 
-  // Public. Always answers, never hangs: the core ping has its own short timeout.
+  // Public interactive API documentation.
+  app.get('/api/docs/openapi.yaml', (_req, res) => {
+    res.type('application/yaml').send(openApiDocument);
+  });
+
+  app.use(
+    '/api/docs',
+    swaggerUi.serve,
+    swaggerUi.setup(undefined, {
+      swaggerOptions: {
+        url: '/api/docs/openapi.yaml',
+      },
+    }),
+  );
+
+  // Public health check.
   app.get(
     '/api/health',
     asyncHandler(async (_req, res) => {
       const limit = Math.min(coreTimeoutMs, 1000);
       let core = 'down';
       let timer;
+
       try {
-        // The race guarantees an answer even if the core client never settles.
         const timeout = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('core ping timed out')), limit + 100);
+          timer = setTimeout(
+            () => reject(new Error('core ping timed out')),
+            limit + 100,
+          );
         });
-        const reply = await Promise.race([sendToCore('PING', {}, { timeoutMs: limit }), timeout]);
+
+        const reply = await Promise.race([
+          sendToCore('PING', {}, { timeoutMs: limit }),
+          timeout,
+        ]);
+
         if (reply && reply.ok === true) core = 'up';
       } catch {
         core = 'down';
       } finally {
         clearTimeout(timer);
       }
+
       res.json({ ok: true, core });
     }),
   );
 
-  // Signup, login and /api/me (task 2.2). The router protects /api/me itself.
+  // Signup, login and /api/me (M3). The router protects /api/me itself.
   app.use('/api', createAuthRouter(async () => prisma));
 
-  app.use('/api/resources', requireAuth, resourcesRouter({ prisma, sendToCore, coreTimeoutMs }));
+  // Protected API routes.
+  app.use(
+    '/api/resources',
+    requireAuth,
+    resourcesRouter({ prisma, sendToCore, coreTimeoutMs }),
+  );
 
+  app.use(
+    '/api/bookings',
+    requireAuth,
+    bookingsRouter({ prisma, sendToCore, coreTimeoutMs }),
+  );
+
+  // Route not found.
   app.use((_req, _res, next) => next(notFound('Route not found')));
 
-  // One error handler: AppError and known body-parser errors become the 5.6 format;
-  // anything else is logged on the server and answered as a plain 500 with no stack trace.
+  // Central error handler.
   app.use((err, _req, res, _next) => {
     if (err instanceof AppError) {
       return res
         .status(err.status)
-        .json({ error: { code: err.code, message: err.message, details: err.details } });
+        .json({
+          error: {
+            code: err.code,
+            message: err.message,
+            details: err.details,
+          },
+        });
     }
+
     if (err && err.type === 'entity.parse.failed') {
       return res.status(400).json({
-        error: { code: 'VALIDATION_ERROR', message: 'Request body is not valid JSON', details: [] },
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Request body is not valid JSON',
+          details: [],
+        },
       });
     }
+
     if (err && err.type === 'entity.too.large') {
       return res.status(400).json({
-        error: { code: 'VALIDATION_ERROR', message: 'Request body is too large', details: [] },
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Request body is too large',
+          details: [],
+        },
       });
     }
+
     console.error('Unhandled error:', err);
+
     res.status(500).json({
-      error: { code: 'INTERNAL', message: 'Something went wrong on the server', details: [] },
+      error: {
+        code: 'INTERNAL',
+        message: 'Something went wrong on the server',
+        details: [],
+      },
     });
   });
 

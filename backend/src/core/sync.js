@@ -1,0 +1,92 @@
+import { AppError } from '../lib/errors.js';
+import { toSlot } from '../lib/slots.js';
+
+export async function syncCore({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
+  try {
+    const now = new Date();
+
+    const [resources, bookings] = await Promise.all([
+      prisma.resource.findMany({
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          kind: true,
+          units: true,
+          restricted: true,
+        },
+      }),
+
+      prisma.booking.findMany({
+        where: {
+          status: { in: ['BOOKED', 'PENDING'] },
+          end: { gt: now },
+        },
+        orderBy: { id: 'asc' },
+        include: {
+          items: {
+            select: {
+              resourceId: true,
+              units: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    const coreResources = resources.map((resource) => ({
+      id: resource.id,
+      kind: resource.kind,
+      units: resource.units,
+      restricted: resource.restricted,
+    }));
+
+    const coreBookings = bookings.map((booking) => ({
+      bookingId: booking.id,
+      groupId: String(booking.userId),
+      slotStart: toSlot(booking.start),
+      slotEnd: toSlot(booking.end),
+      items: booking.items.map((item) => ({
+        resourceId: item.resourceId,
+        units: item.units,
+      })),
+      waitlist: false,
+    }));
+
+    const reply = await sendToCore(
+      'LOAD',
+      {
+        resources: coreResources,
+        bookings: coreBookings,
+      },
+      { timeoutMs: coreTimeoutMs },
+    );
+
+    if (
+      !reply ||
+      reply.ok !== true ||
+      !reply.loaded ||
+      reply.loaded.resources !== coreResources.length ||
+      reply.loaded.bookings !== coreBookings.length
+    ) {
+      throw new Error(
+        reply?.error?.message || 'Core did not confirm the loaded database state',
+      );
+    }
+
+    console.log(
+      `Core synchronized: ${coreResources.length} resources, ${coreBookings.length} active bookings.`,
+    );
+
+    return reply.loaded;
+  } catch (error) {
+    if (error instanceof AppError && error.status === 503) {
+      throw error;
+    }
+
+    throw new AppError(
+      'CORE_UNAVAILABLE',
+      503,
+      `Could not synchronize database state with Core: ${error.message}`,
+    );
+  }
+}
