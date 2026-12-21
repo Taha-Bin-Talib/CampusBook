@@ -1,0 +1,18 @@
+# Banker's algorithm demo (task 2.4). 10 Arduino kits (resource 10) in slot 100.
+# Two groups each declare they may need up to 8 kits (CLAIM = Banker's Max).
+{"id":"load","op":"LOAD","resources":[{"id":1,"kind":"LAB","units":1,"restricted":false},{"id":10,"kind":"EQUIPMENT","units":10,"restricted":false}],"bookings":[]}
+{"id":"claim-g1","op":"CLAIM","groupId":"g1","slotStart":100,"slotEnd":101,"max":[{"resourceId":10,"units":8}]}
+{"id":"claim-g2","op":"CLAIM","groupId":"g2","slotStart":100,"slotEnd":101,"max":[{"resourceId":10,"units":8}]}
+# g1 takes 4 kits. 6 left; g1 may need 4 more, g2 8. g1 can finish first: SAFE.
+{"id":"g1-takes-4","op":"BOOK","bookingId":1,"groupId":"g1","slotStart":100,"slotEnd":101,"items":[{"resourceId":10,"units":4}],"waitlist":false}
+# g1 asks for 5 more. The kits are free (6 left), but it would hold 4 + 5 = 9, more than its claim of 8 -> EXCEEDS_CLAIM.
+{"id":"g1-over-claim","op":"BOOK","bookingId":4,"groupId":"g1","slotStart":100,"slotEnd":101,"items":[{"resourceId":10,"units":5}],"waitlist":false}
+# g2 asks for 3. The kits ARE free, but then 3 would be left while g1 needs 4 and g2 needs 5: UNSAFE_STATE.
+{"id":"g2-takes-3","op":"BOOK","bookingId":2,"groupId":"g2","slotStart":100,"slotEnd":101,"items":[{"resourceId":10,"units":3}],"waitlist":false}
+{"id":"kits-free","op":"QUERY","resourceId":10,"slotStart":100,"slotEnd":101}
+# g2 asks for 2 instead. 4 left: g1 can finish, then g2 can. SAFE.
+{"id":"g2-takes-2","op":"BOOK","bookingId":3,"groupId":"g2","slotStart":100,"slotEnd":101,"items":[{"resourceId":10,"units":2}],"waitlist":false}
+# g1 gives its kits back; now g2's request for 3 more is safe.
+{"id":"g1-cancels","op":"CANCEL","bookingId":1}
+{"id":"g2-takes-3-again","op":"BOOK","bookingId":5,"groupId":"g2","slotStart":100,"slotEnd":101,"items":[{"resourceId":10,"units":3}],"waitlist":false}
+{"id":"stats","op":"STATS"}

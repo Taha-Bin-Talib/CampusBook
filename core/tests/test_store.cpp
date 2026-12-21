@@ -85,7 +85,8 @@ TEST_CASE("invalid requests and unsupported claim return clear refusals") {
   Store store(true);
   store.load({{1, Kind::LAB, 1, false}}, {});
   CHECK(store.book(request(1, {{1, 1}}, 5, 5)).reason == "INVALID_RANGE");
-  CHECK(store.claim("group", 4, 5, {{1, 1}}).reason == "NOT_IMPLEMENTED");
+  // Claims exist since task 2.4, but only for equipment pools, not labs.
+  CHECK_THROWS_AS(store.claim("group", 4, 5, {{1, 1}}), std::invalid_argument);
   const Stats stats = store.stats();
   CHECK(stats.requests == 1);
   CHECK(stats.booked == 0);
