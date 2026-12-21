@@ -1,8 +1,89 @@
-// TEMPORARY STUB, owned by M4 (task 2.3). Written by M2 only so that /api/health and
-// /api/resources/:id/availability can be built and tested against the 5.3 contract.
-// M4: overwrite this whole file with the real net.createConnection implementation.
+import net from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { AppError } from '../lib/errors.js';
 
-export async function sendToCore(op, _fields = {}, _opts = {}) {
-  throw new AppError('CORE_UNAVAILABLE', 503, `core client not implemented yet (op ${op})`);
+export async function sendToCore(op, fields = {}, opts = {}) {
+  const socketPath = process.env.CORE_SOCKET || '/tmp/campusbook.sock';
+  const timeoutMs =
+    opts.timeoutMs ?? (Number(process.env.CORE_TIMEOUT_MS) || 3000);
+
+  const id = randomUUID();
+
+  const request = {
+    ...fields,
+    id,
+    op,
+  };
+
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ path: socketPath });
+
+    let buffer = '';
+    let settled = false;
+
+    function fail(message) {
+      if (settled) return;
+
+      settled = true;
+      socket.destroy();
+      reject(new AppError('CORE_UNAVAILABLE', 503, message));
+    }
+
+    function succeed(reply) {
+      if (settled) return;
+
+      settled = true;
+      socket.destroy();
+      resolve(reply);
+    }
+
+    socket.setTimeout(timeoutMs);
+
+    socket.on('connect', () => {
+      socket.write(`${JSON.stringify(request)}\n`);
+    });
+
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString();
+
+      const newlineIndex = buffer.indexOf('\n');
+
+      if (newlineIndex === -1) return;
+
+      const responseLine = buffer.slice(0, newlineIndex).trim();
+
+      try {
+        const reply = JSON.parse(responseLine);
+
+        if (
+          !reply ||
+          typeof reply !== 'object' ||
+          Array.isArray(reply) ||
+          reply.id !== id ||
+          typeof reply.ok !== 'boolean'
+        ) {
+          fail('Core returned an invalid response');
+          return;
+        }
+
+        succeed(reply);
+      } catch {
+        fail('Core returned malformed JSON');
+      }
+    });
+
+    socket.on('timeout', () => {
+      fail('Core request timed out');
+    });
+
+    socket.on('error', () => {
+      fail('Could not connect to Core');
+    });
+
+    socket.on('end', () => {
+      if (!settled) {
+        fail('Core closed the connection before replying');
+      }
+    });
+  });
 }
