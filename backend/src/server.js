@@ -1,6 +1,7 @@
 import { createApp } from './app.js';
 import { getPrisma } from './lib/prisma.js';
 import { sendToCore } from './core/client.js';
+import { requireAuth } from './middleware/auth.js';
 
 // Load backend/.env when it exists (Node 20.12+). On Render the variables are already set.
 try {
@@ -17,7 +18,7 @@ const app = createApp({
   sendToCore,
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:3000',
   coreTimeoutMs: Number(process.env.CORE_TIMEOUT_MS) || 3000,
-  // requireAuth: pass M3's middleware here after task 2.2 is merged.
+  requireAuth,
 });
 
 const server = app.listen(port, () => {

@@ -117,7 +117,30 @@ Render's free plan sleeps after 15 minutes without traffic, so the first request
 - **Frontend:** Next.js (React)
 - **Backend:** Node.js, Express, Zod, JWT, bcrypt
 - **Database:** PostgreSQL, Prisma
-- **OS core:** C++17, g++, pthreads, POSIX sockets, Makefile, [nlohmann/json](https://github.com/nlohmann/json) (single-header library)
+- **OS core:** C++17, g++, pthreads, POSIX sockets, Makefile, [nlohmann/json](https://github.com/nlohmann/json) and [doctest](https://github.com/doctest/doctest) (single-header libraries)
 - **Hosting:** Vercel, Render
 - **CI:** GitHub Actions (build, unit tests, ThreadSanitizer, API tests on every pull request)
 
+## Team
+
+| Name | Owns | GitHub |
+|---|---|---|
+| Taha Bin Talib | Socket server and protocol, Banker's algorithm, waitlist | [@Taha-Bin-Talib](https://github.com/Taha-Bin-Talib) |
+| Rija Jabbar | Thread pool, CI and tests, backend skeleton, resources, calendar | [@Rija-Jabbar](https://github.com/Rija-Jabbar) |
+| Talha Irfan | Resource store and locking, auth, deployment | [@talhairfan17](https://github.com/talhairfan17) |
+| Duaa Ghafoor | Config and load test, bookings API, admin pages | [@duaa-44](https://github.com/duaa-44) |
+
+## AI usage
+
+| Task | Member | Tool | Used for |
+|---|---|---|---|
+| 1.4 Socket server, protocol and `bookctl` | Taha Bin Talib | Claude | Wrote the code and tests; reviewed and understood by the member |
+| 1.3 / 1.5 fixes (refusal reasons, `--no-locks` safety, load test order) | Taha Bin Talib | Claude | Found and fixed while integrating 1.4; reviewed by the file owners |
+| 2.2 Auth middleware, wiring and CI backend job | Talha Irfan | Claude | Completed the missing middleware and connected the routes; reviewed and understood by the member |
+| *(add a row for every task where AI was used)* | | | |
+
+Every line in this repository has been reviewed by the team, and each member can explain the code under their name.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

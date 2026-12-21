@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
-import { jest } from '@jest/globals';
+import { beforeEach, describe, expect, test } from '@jest/globals';
 import { AppError } from '../src/lib/errors.js';
 import { createAuthRouter } from '../src/routes/auth.js';
 import { requireAuth, requireAdmin, signToken } from '../src/middleware/auth.js';
@@ -35,7 +35,7 @@ function makeApp(prisma) {
   app.use('/api', createAuthRouter(async () => prisma));
   app.get('/api/protected', requireAuth, (req, res) => res.json({ user: req.user }));
   app.get('/api/admin-only', requireAuth, requireAdmin, (req, res) => res.json({ ok: true }));
-  app.use((err, req, res, next) => {
+  app.use((err, _req, res, _next) => {
     if (err instanceof AppError) {
       return res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
     }

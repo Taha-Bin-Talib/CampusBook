@@ -22,6 +22,9 @@ frontend/out/
 *.dump
 *.sql.gz
 
+# Viva notes are for each member to study, not for the repo
+docs/viva/
+
 # Editors and OS
 .vscode/
 .idea/
