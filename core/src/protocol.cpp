@@ -181,9 +181,13 @@ json opClaim(const json& req, Store& store) {
   checkRange(slotStart, slotEnd);
   const std::vector<Item> max = getItems(req, "max");
   BookResult result;
-  {
+  try {
     std::shared_lock<std::shared_mutex> shared(gLoadLock);
     result = store.claim(groupId, slotStart, slotEnd, max);
+  } catch (const std::out_of_range& e) {
+    throw ProtocolError{"UNKNOWN_RESOURCE", e.what()};
+  } catch (const std::invalid_argument& e) {
+    bad(e.what());
   }
   if (result.status == BookStatus::REFUSED) return {{"status", "REFUSED"}, {"reason", result.reason}};
   return {{"status", "CLAIMED"}};

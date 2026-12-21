@@ -1,9 +1,12 @@
 #include "store.hpp"
 
+#include "bankers.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -45,6 +48,18 @@ int usedAt(const std::unordered_map<int, int>& used, std::mutex& mu, bool alread
   return found == used.end() ? 0 : found->second;
 }
 
+// Banker's bookkeeping: `group` gives back `units` of one pool in `slot`.
+void releaseHeld(std::unordered_map<int, std::unordered_map<std::string, int>>& held,
+                 int slot, const std::string& group, int units) {
+  const auto bySlot = held.find(slot);
+  if (bySlot == held.end()) return;
+  const auto byGroup = bySlot->second.find(group);
+  if (byGroup == bySlot->second.end()) return;
+  byGroup->second -= units;
+  if (byGroup->second <= 0) bySlot->second.erase(byGroup);
+  if (bySlot->second.empty()) held.erase(bySlot);
+}
+
 void addUsed(std::unordered_map<int, int>& used, std::mutex& mu, bool alreadyLocked, int slot, int delta) {
   std::unique_lock<std::mutex> lock(mu, std::defer_lock);
   if (!alreadyLocked) lock.lock();
@@ -60,6 +75,8 @@ void Store::load(const std::vector<Resource>& resources,
                  const std::vector<BookRequest>& existing) {
   // load() is a startup/state-rebuild operation and must run before worker threads start.
   resources_.clear();
+  equipmentIds_.clear();
+  claims_.clear();  // claims are not stored in the database; groups declare them again
   {
     std::lock_guard<std::mutex> guard(bookingsMutex_);
     bookings_.clear();
@@ -75,7 +92,9 @@ void Store::load(const std::vector<Resource>& resources,
     }
     resources_.emplace(resource.id,
                        std::make_unique<ResourceState>(resource));
+    if (resource.kind == Kind::EQUIPMENT) equipmentIds_.push_back(resource.id);
   }
+  std::sort(equipmentIds_.begin(), equipmentIds_.end());
 
   // Restored bookings populate capacity but are not counted as new requests.
   for (const BookRequest& request : existing) {
@@ -99,6 +118,9 @@ void Store::load(const std::vector<Resource>& resources,
           throw std::invalid_argument("existing bookings exceed capacity");
         }
         used += item.units;
+        if (locking_ && state.resource.kind == Kind::EQUIPMENT) {
+          state.held[slot][request.groupId] += item.units;
+        }
       }
     }
     if (!bookings_.emplace(request.bookingId, request).second) {
@@ -136,10 +158,13 @@ BookResult Store::book(const BookRequest& req) {
   }
 
   // Every multi-resource request acquires locks in ascending resource ID order.
+  // A request for equipment locks every equipment pool (still in ID order),
+  // because the Banker's check below must see all pools at once.
   std::vector<std::unique_lock<std::mutex>> locks;
   if (locking_) {
-    locks.reserve(states.size());
-    for (ResourceState* state : states) {
+    const std::vector<ResourceState*> toLock = lockSet(items);
+    locks.reserve(toLock.size());
+    for (ResourceState* state : toLock) {
       locks.emplace_back(state->mutex);
     }
   }
@@ -157,6 +182,13 @@ BookResult Store::book(const BookRequest& req) {
     }
   }
 
+  // Banker's algorithm (task 2.4): grant equipment only if every slot stays in a
+  // safe state. Skipped with --no-locks, which turns off every guarantee.
+  if (locking_) {
+    const std::string reason = bankersCheck(req.groupId, req.slotStart, req.slotEnd, items);
+    if (!reason.empty()) return refuse(reason);
+  }
+
   // Assignment-required race window. With locking off, competing requests can
   // all pass the check before any of them marks the slot as occupied.
   if (!locking_) {
@@ -168,6 +200,9 @@ BookResult Store::book(const BookRequest& req) {
     ResourceState& state = *states[i];
     for (int slot = req.slotStart; slot < req.slotEnd; ++slot) {
       addUsed(state.used, state.mutex, locking_, slot, items[i].units);
+      if (locking_ && state.resource.kind == Kind::EQUIPMENT) {
+        state.held[slot][req.groupId] += items[i].units;
+      }
     }
   }
 
@@ -186,6 +221,9 @@ BookResult Store::book(const BookRequest& req) {
       ResourceState& state = *states[i];
       for (int slot = req.slotStart; slot < req.slotEnd; ++slot) {
         addUsed(state.used, state.mutex, locking_, slot, -items[i].units);
+        if (locking_ && state.resource.kind == Kind::EQUIPMENT) {
+          releaseHeld(state.held, slot, req.groupId, items[i].units);
+        }
       }
     }
     return refuse("DUPLICATE_BOOKING_ID");
@@ -231,18 +269,165 @@ std::vector<long> Store::cancel(long bookingId) {
     ResourceState& state = *states[i];
     for (int slot = request.slotStart; slot < request.slotEnd; ++slot) {
       addUsed(state.used, state.mutex, locking_, slot, -items[i].units);
+      if (locking_ && state.resource.kind == Kind::EQUIPMENT) {
+        releaseHeld(state.held, slot, request.groupId, items[i].units);
+      }
     }
   }
   return {};
 }
 
+// CLAIM (task 2.4): a group declares the most of each equipment pool it may
+// need in [slotStart, slotEnd) -- the Banker's "Max" row for that group. A new
+// claim replaces the group's earlier claim for the same pools and slots. It is
+// refused if it is less than the group already holds, more than the pool has,
+// or if declaring it would make some slot unsafe.
 BookResult Store::claim(const std::string& groupId, int slotStart, int slotEnd,
                         const std::vector<Item>& max) {
-  (void)groupId;
-  (void)slotStart;
-  (void)slotEnd;
-  (void)max;
-  return refused("NOT_IMPLEMENTED");
+  if (slotStart < 0 || slotEnd <= slotStart) return refused("INVALID_RANGE");
+  const std::vector<Item> items = normalizeItems(max);
+  if (items.empty()) throw std::invalid_argument("claim has no items");
+  for (const Item& item : items) {
+    if (item.units <= 0) throw std::invalid_argument("units must be at least 1");
+    const auto found = resources_.find(item.resourceId);
+    if (found == resources_.end()) throw std::out_of_range("unknown resource id");
+    if (found->second->resource.kind != Kind::EQUIPMENT) {
+      throw std::invalid_argument("claims are only for equipment pools, not labs");
+    }
+    if (item.units > found->second->resource.units) return refused("INSUFFICIENT_UNITS");
+  }
+
+  // Claims are shared Banker's state: take every equipment lock, in ID order.
+  std::vector<std::unique_lock<std::mutex>> locks;
+  locks.reserve(equipmentIds_.size());
+  for (int id : equipmentIds_) locks.emplace_back(resources_.at(id)->mutex);
+
+  // Remember the old values so a refused claim changes nothing.
+  std::vector<std::tuple<int, int, int, bool>> previous;  // slot, resource, old max, existed
+  for (int slot = slotStart; slot < slotEnd; ++slot) {
+    for (const Item& item : items) {
+      const int heldNow = [&] {
+        const ResourceState& state = *resources_.at(item.resourceId);
+        const auto bySlot = state.held.find(slot);
+        if (bySlot == state.held.end()) return 0;
+        const auto byGroup = bySlot->second.find(groupId);
+        return byGroup == bySlot->second.end() ? 0 : byGroup->second;
+      }();
+      if (item.units < heldNow) {
+        for (auto it = previous.rbegin(); it != previous.rend(); ++it) {
+          auto& byResource = claims_[std::get<0>(*it)][groupId];
+          if (std::get<3>(*it)) byResource[std::get<1>(*it)] = std::get<2>(*it);
+          else byResource.erase(std::get<1>(*it));
+        }
+        return refused("EXCEEDS_CLAIM");  // cannot claim less than already held
+      }
+      auto& byResource = claims_[slot][groupId];
+      const auto old = byResource.find(item.resourceId);
+      previous.emplace_back(slot, item.resourceId, old == byResource.end() ? 0 : old->second,
+                            old != byResource.end());
+      byResource[item.resourceId] = item.units;
+    }
+  }
+
+  // A larger Max means a larger Need, which can make a slot unsafe.
+  const std::string reason = bankersCheck(groupId, slotStart, slotEnd, {});
+  if (!reason.empty()) {
+    for (auto it = previous.rbegin(); it != previous.rend(); ++it) {
+      auto& byResource = claims_[std::get<0>(*it)][groupId];
+      if (std::get<3>(*it)) byResource[std::get<1>(*it)] = std::get<2>(*it);
+      else byResource.erase(std::get<1>(*it));
+    }
+    return refused(reason);
+  }
+  return {BookStatus::BOOKED, ""};  // the protocol replies "CLAIMED"
+}
+
+std::vector<Store::ResourceState*> Store::lockSet(const std::vector<Item>& items) const {
+  std::vector<int> ids;
+  bool needsEquipment = false;
+  for (const Item& item : items) {
+    ids.push_back(item.resourceId);
+    if (resources_.at(item.resourceId)->resource.kind == Kind::EQUIPMENT) needsEquipment = true;
+  }
+  if (needsEquipment) ids.insert(ids.end(), equipmentIds_.begin(), equipmentIds_.end());
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+
+  std::vector<ResourceState*> states;
+  states.reserve(ids.size());
+  for (int id : ids) states.push_back(resources_.at(id).get());
+  return states;
+}
+
+std::string Store::bankersCheck(const std::string& groupId, int slotStart, int slotEnd,
+                                const std::vector<Item>& items) const {
+  // Units of each pool this request adds for `groupId`.
+  std::unordered_map<int, int> extra;
+  for (const Item& item : items) {
+    if (resources_.at(item.resourceId)->resource.kind == Kind::EQUIPMENT) {
+      extra[item.resourceId] += item.units;
+    }
+  }
+  if (extra.empty() && items.size() > 0) return "";  // labs only: nothing to check
+  const std::size_t types = equipmentIds_.size();
+  if (types == 0) return "";
+
+  for (int slot = slotStart; slot < slotEnd; ++slot) {
+    // The processes in this slot: every group that holds or has claimed any
+    // pool, plus the requester.
+    std::vector<std::string> groups{groupId};
+    std::unordered_map<std::string, std::size_t> row{{groupId, 0}};
+    const auto addGroup = [&](const std::string& g) {
+      if (row.emplace(g, groups.size()).second) groups.push_back(g);
+    };
+    for (int id : equipmentIds_) {
+      const ResourceState& state = *resources_.at(id);
+      const auto bySlot = state.held.find(slot);
+      if (bySlot != state.held.end()) {
+        for (const auto& entry : bySlot->second) addGroup(entry.first);
+      }
+    }
+    const auto claimsHere = claims_.find(slot);
+    if (claimsHere != claims_.end()) {
+      for (const auto& entry : claimsHere->second) addGroup(entry.first);
+    }
+
+    // Build Available, Allocation and Max with the request already granted.
+    std::vector<int> available(types);
+    std::vector<std::vector<int>> allocation(groups.size(), std::vector<int>(types, 0));
+    std::vector<std::vector<int>> maximum(groups.size(), std::vector<int>(types, 0));
+    for (std::size_t j = 0; j < types; ++j) {
+      const int id = equipmentIds_[j];
+      const ResourceState& state = *resources_.at(id);
+      const auto usedHere = state.used.find(slot);
+      const int requested = extra.count(id) ? extra.at(id) : 0;
+      available[j] = state.resource.units -
+                     (usedHere == state.used.end() ? 0 : usedHere->second) - requested;
+
+      const auto bySlot = state.held.find(slot);
+      if (bySlot != state.held.end()) {
+        for (const auto& entry : bySlot->second) allocation[row.at(entry.first)][j] = entry.second;
+      }
+      allocation[0][j] += requested;  // row 0 is the requester
+
+      for (std::size_t g = 0; g < groups.size(); ++g) {
+        int declared = allocation[g][j];  // no claim: Max = what it holds
+        if (claimsHere != claims_.end()) {
+          const auto byGroup = claimsHere->second.find(groups[g]);
+          if (byGroup != claimsHere->second.end()) {
+            const auto c = byGroup->second.find(id);
+            if (c != byGroup->second.end()) {
+              if (allocation[g][j] > c->second) return "EXCEEDS_CLAIM";
+              declared = c->second;
+            }
+          }
+        }
+        maximum[g][j] = declared;
+      }
+    }
+    if (!isSafe(available, maximum, allocation)) return "UNSAFE_STATE";
+  }
+  return "";
 }
 
 std::vector<SlotFree> Store::query(int resourceId, int slotStart, int slotEnd) {

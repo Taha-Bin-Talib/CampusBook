@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { syncCore } from '../src/core/sync.js';
+import { syncCore, syncCoreWithRetry } from '../src/core/sync.js';
 import { AppError } from '../src/lib/errors.js';
 
 const resources = [
@@ -174,5 +174,41 @@ describe('Core startup synchronization', () => {
     });
 
     expect(sendToCore).not.toHaveBeenCalled();
+  });
+});
+
+describe('Core startup synchronization with retry (task 2.4)', () => {
+  const quietLog = { warn: jest.fn() };
+
+  test('succeeds on the first try without waiting', async () => {
+    const sleep = jest.fn(async () => {});
+    const result = await syncCoreWithRetry({ prisma, sendToCore, sleep, log: quietLog });
+    expect(result).toEqual({ resources: 2, bookings: 1 });
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  test('keeps retrying every 2 seconds until bookingd answers', async () => {
+    const sleep = jest.fn(async () => {});
+    sendToCore
+      .mockRejectedValueOnce(new AppError('CORE_UNAVAILABLE', 503, 'Could not connect to Core'))
+      .mockRejectedValueOnce(new AppError('CORE_UNAVAILABLE', 503, 'Could not connect to Core'));
+
+    const result = await syncCoreWithRetry({ prisma, sendToCore, sleep, log: quietLog });
+
+    expect(result).toEqual({ resources: 2, bookings: 1 });
+    expect(sendToCore).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledWith(2000);
+  });
+
+  test('gives up after maxAttempts and reports CORE_UNAVAILABLE', async () => {
+    const sleep = jest.fn(async () => {});
+    sendToCore.mockRejectedValue(new AppError('CORE_UNAVAILABLE', 503, 'Could not connect to Core'));
+
+    await expect(
+      syncCoreWithRetry({ prisma, sendToCore, sleep, log: quietLog, maxAttempts: 3 }),
+    ).rejects.toMatchObject({ code: 'CORE_UNAVAILABLE', status: 503 });
+    expect(sendToCore).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
   });
 });

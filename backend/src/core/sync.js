@@ -90,3 +90,29 @@ export async function syncCore({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
     );
   }
 }
+
+// Task 2.4: keep trying until bookingd answers. On Render (and in dev.sh) the API
+// and bookingd start together, so the core may not be listening yet; crashing
+// would only make the platform restart everything. Retries every `retryMs`
+// (2 s by default). `sleep` and `log` can be replaced in tests.
+export async function syncCoreWithRetry({
+  prisma,
+  sendToCore,
+  coreTimeoutMs = 3000,
+  retryMs = 2000,
+  maxAttempts = Infinity,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log = console,
+}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await syncCore({ prisma, sendToCore, coreTimeoutMs });
+    } catch (error) {
+      if (attempt >= maxAttempts) throw error;
+      log.warn(
+        `Core not ready (attempt ${attempt}): ${error.message}. Retrying in ${retryMs / 1000} s...`,
+      );
+      await sleep(retryMs);
+    }
+  }
+}

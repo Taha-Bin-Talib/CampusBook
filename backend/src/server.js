@@ -2,7 +2,7 @@ import { createApp } from './app.js';
 import { getPrisma } from './lib/prisma.js';
 import { sendToCore } from './core/client.js';
 import { requireAuth } from './middleware/auth.js';
-import { syncCore } from './core/sync.js';
+import { syncCoreWithRetry } from './core/sync.js';
 
 // Load backend/.env when it exists.
 // On Render, environment variables are already provided.
@@ -19,9 +19,10 @@ const prisma = getPrisma();
 async function startServer() {
   try {
     // Restore the Core store from PostgreSQL before accepting API requests.
+    // Waits for bookingd if it is still starting (retries every 2 seconds).
     console.log('Synchronizing Core with the database...');
 
-    await syncCore({
+    await syncCoreWithRetry({
       prisma,
       sendToCore,
       coreTimeoutMs,
