@@ -140,6 +140,12 @@ Import the repository in Vercel, set **Root Directory** to `frontend`, and add t
 - **Hosting:** Vercel, Render
 - **CI:** GitHub Actions (build, unit tests, ThreadSanitizer, API tests on every pull request)
 
+## AI usage
+
+| Tool | Purpose | Verification |
+|---|---|---|
+| ChatGPT | Implementation guidance, debugging, and test suggestions for the booking API, admin approval, and booking pages | Changes were reviewed and checked with backend tests and lint, plus frontend lint and production build. |
+
 ## Team
 
 | Name | Owns | GitHub |
