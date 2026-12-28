@@ -104,13 +104,32 @@ node scripts/loadtest.js --requests 500 --slots 20
 
 ## Deployment
 
-- **Frontend:** Vercel, deploying automatically from `main` (root directory `frontend`).
-- **Backend and core:** a Render web service (Node runtime).
-  - Build command: `make -C core && npm --prefix backend install && npx --prefix backend prisma migrate deploy`
-  - Start command: `./core/bookingd --workers 4 & npm --prefix backend start`
-- **Database:** Render Postgres, connected through `DATABASE_URL`.
+The live app has three parts: the **frontend on Vercel**, the **API and `bookingd` on one Render web service** (they talk over a Unix socket, so they must run on the same machine) and **Render Postgres**.
 
-Render's free plan sleeps after 15 minutes without traffic, so the first request after that can take about a minute.
+### Backend and core (Render)
+
+The easiest way is the Blueprint in `render.yaml`: in Render choose **New → Blueprint**, pick this repository, and fill in the three values it asks for (`FRONTEND_ORIGIN`, `SEED_ADMIN_PASSWORD`, `SEED_DEMO_PASSWORD`). Or create a **Web Service** by hand with:
+
+| Setting | Value |
+|---|---|
+| Runtime | Node |
+| Build command | `make -C core bookingd && cd backend && npm ci --include=dev && npx prisma generate` |
+| Start command | `bash deploy/start.sh` |
+| Health check path | `/api/health` |
+| Environment | `DATABASE_URL` (Render Postgres *internal* URL), `JWT_SECRET` (long random text), `FRONTEND_ORIGIN` (the Vercel address, no trailing slash), `NODE_VERSION=20` |
+
+`deploy/start.sh` starts `bookingd`, waits up to 10 seconds for its socket, runs `prisma migrate deploy`, then starts the API. If either process stops, it stops the other and exits with an error so Render restarts the service; the API never runs against a dead core.
+
+**Seed the live database once** (creates the labs, equipment, the admin and the demo account): open the service's **Shell** tab in Render and run `cd backend && npx prisma db seed`.
+
+### Frontend (Vercel)
+
+Import the repository in Vercel, set **Root Directory** to `frontend`, and add the environment variable `NEXT_PUBLIC_API_URL` = the Render address (for example `https://campusbook-api.onrender.com`, no trailing slash). Vercel then deploys every push to `main`. After the first deploy, copy the Vercel address into Render's `FRONTEND_ORIGIN`, or the browser will block the API calls (CORS).
+
+### Free-plan limits
+
+- Render's free web service sleeps after 15 minutes without traffic, so the first request after that can take about a minute. Open the site a few minutes before a demo.
+- Render's free Postgres database expires after 30 days. Back it up or recreate and re-seed it before the final demo.
 
 ## Tech stack
 
