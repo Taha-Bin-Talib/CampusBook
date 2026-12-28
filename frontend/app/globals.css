@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+/* One light theme, so colours and contrast stay predictable on every page. */
+:root {
+  color-scheme: light;
+}
+
+body {
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
