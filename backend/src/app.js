@@ -10,6 +10,7 @@ import { resourcesRouter } from './routes/resources.js';
 import { createAuthRouter } from './routes/auth.js';
 import { bookingsRouter } from './routes/bookings.js';
 import { adminRouter } from './routes/admin.js';
+import { claimsRouter } from './routes/claims.js';
 
 // Load the OpenAPI YAML documentation.
 const openApiPath = fileURLToPath(
@@ -104,6 +105,12 @@ export function createApp(deps) {
     '/api/bookings',
     requireAuth,
     bookingsRouter({ prisma, sendToCore, coreTimeoutMs }),
+  );
+
+  app.use(
+    '/api/claims',
+    requireAuth,
+    claimsRouter({ prisma, sendToCore, coreTimeoutMs }),
   );
 
   app.use(

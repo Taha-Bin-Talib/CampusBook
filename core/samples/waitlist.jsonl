@@ -1,0 +1,9 @@
+# Waitlist demo (task 3.4). One lab (resource 1), slots 20-22.
+# A books it, B and C ask to wait, A cancels -> B is booked; B cancels -> C is booked.
+{"id":"load","op":"LOAD","resources":[{"id":1,"kind":"LAB","units":1,"restricted":false}],"bookings":[]}
+{"id":"a","op":"BOOK","bookingId":1,"groupId":"A","slotStart":20,"slotEnd":22,"items":[{"resourceId":1,"units":1}],"waitlist":false}
+{"id":"b","op":"BOOK","bookingId":2,"groupId":"B","slotStart":20,"slotEnd":22,"items":[{"resourceId":1,"units":1}],"waitlist":true}
+{"id":"c","op":"BOOK","bookingId":3,"groupId":"C","slotStart":20,"slotEnd":22,"items":[{"resourceId":1,"units":1}],"waitlist":true}
+{"id":"cancel-a","op":"CANCEL","bookingId":1}
+{"id":"cancel-b","op":"CANCEL","bookingId":2}
+{"id":"stats","op":"STATS"}

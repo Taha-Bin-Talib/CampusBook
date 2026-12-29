@@ -1,5 +1,6 @@
 import { AppError } from '../lib/errors.js';
 import { toSlot } from '../lib/slots.js';
+import { applyPromotions } from '../lib/promotions.js';
 
 export async function syncCore({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
   try {
@@ -73,8 +74,11 @@ export async function syncCore({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
       );
     }
 
+    const replayed = await replayClaimsAndWaitlist({ prisma, sendToCore, coreTimeoutMs, now });
+
     console.log(
-      `Core synchronized: ${coreResources.length} resources, ${coreBookings.length} active bookings.`,
+      `Core synchronized: ${coreResources.length} resources, ${coreBookings.length} active bookings, `
+        + `${replayed.claims} claims, ${replayed.waitlisted} waitlisted.`,
     );
 
     return reply.loaded;
@@ -89,6 +93,58 @@ export async function syncCore({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
       `Could not synchronize database state with Core: ${error.message}`,
     );
   }
+}
+
+// Task 3.4: LOAD clears the core's claims and waitlists, so send them again:
+// first the saved claims (they change the Banker's check), then the waitlisted
+// bookings in the order they joined, so first come, first served still holds.
+// A waitlisted booking that now fits is booked straight away.
+export async function replayClaimsAndWaitlist({ prisma, sendToCore, coreTimeoutMs = 3000, now = new Date() }) {
+  const claims = prisma.claim
+    ? await prisma.claim.findMany({ where: { end: { gt: now } }, orderBy: { id: 'asc' } })
+    : [];
+  for (const claim of claims) {
+    const reply = await sendToCore(
+      'CLAIM',
+      {
+        groupId: String(claim.userId),
+        slotStart: toSlot(claim.start),
+        slotEnd: toSlot(claim.end),
+        max: claim.max,
+      },
+      { timeoutMs: coreTimeoutMs },
+    );
+    if (reply?.ok !== true || reply.status !== 'CLAIMED') {
+      console.warn(`Claim ${claim.id} was not restored: ${reply?.reason || reply?.error?.message || 'no reply'}`);
+    }
+  }
+
+  const waiting = await prisma.booking.findMany({
+    where: { status: 'WAITLISTED', end: { gt: now } },
+    orderBy: { id: 'asc' },
+    include: { items: { select: { resourceId: true, units: true } } },
+  });
+  const nowBooked = [];
+  for (const booking of waiting) {
+    const reply = await sendToCore(
+      'BOOK',
+      {
+        bookingId: booking.id,
+        groupId: String(booking.userId),
+        slotStart: toSlot(booking.start),
+        slotEnd: toSlot(booking.end),
+        items: booking.items.map((item) => ({ resourceId: item.resourceId, units: item.units })),
+        waitlist: true,
+      },
+      { timeoutMs: coreTimeoutMs },
+    );
+    if (reply?.ok === true && reply.status === 'BOOKED') nowBooked.push(booking.id);
+    else if (reply?.ok !== true || reply.status !== 'WAITLISTED') {
+      console.warn(`Waitlisted booking ${booking.id} was not restored: ${reply?.reason || reply?.error?.message || 'no reply'}`);
+    }
+  }
+  await applyPromotions(prisma, nowBooked);
+  return { claims: claims.length, waitlisted: waiting.length };
 }
 
 // Task 2.4: keep trying until bookingd answers. On Render (and in dev.sh) the API

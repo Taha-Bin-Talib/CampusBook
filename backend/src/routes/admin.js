@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { AppError, asyncHandler, notFound, validationError } from '../lib/errors.js';
+import { promotedIds } from '../lib/promotions.js';
 
 const rejectSchema = z.object({
   reason: z.string().trim().min(1, 'A rejection reason is required').max(500),
@@ -147,7 +148,8 @@ export function adminRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
 
       return res.json({
         booking: bookingResponse(updated),
-        promoted: Array.isArray(reply.promoted) ? reply.promoted : [],
+        // Task 3.4: rejecting frees the slot, which may promote waitlisted bookings.
+        promoted: await promotedIds(prisma, reply.promoted),
       });
     }),
   );
