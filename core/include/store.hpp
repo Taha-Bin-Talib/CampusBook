@@ -1,9 +1,10 @@
-// Owner: M3 (task 1.3); M1 adds Banker's and waitlist in Sprints 2-3.
+// Owner: M3 (task 1.3); Banker's added in task 2.4, waitlist in task 3.4.
 // Contract from AGENTS.md section 5.4: do not change signatures.
 #ifndef CAMPUSBOOK_STORE_HPP
 #define CAMPUSBOOK_STORE_HPP
 
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -44,6 +45,11 @@ class Store {
   Stats stats() const;
 
  private:
+  struct Waiter {
+    long seq;            // global arrival order, so queues can be merged first come, first served
+    BookRequest request;
+  };
+
   struct ResourceState {
     explicit ResourceState(const Resource& value) : resource(value) {}
     Resource resource;
@@ -52,6 +58,9 @@ class Store {
     // Banker's (task 2.4), equipment pools only: slot -> group -> units that group holds.
     // Guarded by this resource's mutex, like `used`.
     std::unordered_map<int, std::unordered_map<std::string, int>> held;
+    // Waitlist (task 3.4): requests whose FIRST item (lowest resource id) is this
+    // resource, oldest first. Guarded by this resource's mutex, like `used`.
+    std::deque<Waiter> waiting;
   };
 
   // ---- Banker's algorithm (task 2.4, M1) ----
@@ -64,14 +73,35 @@ class Store {
   std::string bankersCheck(const std::string& groupId, int slotStart, int slotEnd,
                            const std::vector<Item>& items) const;
 
+  // ---- Waitlist (task 3.4, M1) ----
+  // "" if `items` fit in every slot of [slotStart, slotEnd), else the refusal reason.
+  // Caller must hold the locks of every resource in `items` (or run with --no-locks).
+  std::string capacityCheck(const std::vector<Item>& items,
+                            const std::vector<ResourceState*>& states,
+                            int slotStart, int slotEnd) const;
+  // Add (sign = +1) or remove (sign = -1) a booking's units. Caller holds the locks.
+  void applyUnits(const BookRequest& req, const std::vector<Item>& items,
+                  const std::vector<ResourceState*>& states, int sign);
+  std::vector<ResourceState*> statesFor(const std::vector<Item>& items) const;
+  std::vector<ResourceState*> allStates() const;   // every resource, ascending id
+  BookResult enqueue(const BookRequest& req, ResourceState& queue);
+  // Called by cancel() while holding EVERY resource lock: books waiters that now
+  // fit, in arrival order, and returns their booking ids.
+  std::vector<long> promoteWaiters(int freedStart, int freedEnd);
+
   std::vector<int> equipmentIds_;  // sorted; the Banker's resource types
+  std::vector<int> allIds_;        // sorted; every resource
   // slot -> group -> resource id -> declared maximum (Banker's Max).
   // Read or written ONLY while holding every equipment pool's mutex.
   std::unordered_map<int, std::unordered_map<std::string, std::unordered_map<int, int>>> claims_;
 
   std::unordered_map<int, std::unique_ptr<ResourceState>> resources_;
   std::unordered_map<long, BookRequest> bookings_;
+  // bookingId -> resource id of the queue it waits in. Guarded by bookingsMutex_.
+  std::unordered_map<long, int> waitIndex_;
   mutable std::mutex bookingsMutex_;   // protects records only; never held during resource work
+  std::atomic<long> waitSeq_{0};
+  std::atomic<long> waitingCount_{0};  // requests waiting right now (all queues)
   std::atomic<long> booked_{0};
   std::atomic<long> refused_{0};
   std::atomic<long> waitlisted_{0};

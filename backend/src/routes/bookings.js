@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { AppError, asyncHandler, notFound, validationError } from '../lib/errors.js';
 import { SLOT_MS, EPOCH_MS, toSlot } from '../lib/slots.js';
+import { promotedIds } from '../lib/promotions.js';
 
 const bookingSchema = z.object({
   items: z.array(
@@ -15,7 +16,7 @@ const bookingSchema = z.object({
   waitlist: z.boolean().optional().default(false),
 }).strict();
 
-function validateBookingWindow(start, end) {
+export function validateBookingWindow(start, end) {
   const startMs = Date.parse(start);
   const endMs = Date.parse(end);
 
@@ -140,14 +141,6 @@ export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
         );
       }
 
-      if (booking.status === 'WAITLISTED') {
-        throw new AppError(
-          'CONFLICT',
-          409,
-          'Waitlisted booking cancellation is not currently supported.',
-        );
-      }
-
       if (booking.status === 'CANCELLED' || booking.status === 'REJECTED') {
         throw new AppError('CONFLICT', 409, 'This booking is already closed');
       }
@@ -192,7 +185,8 @@ export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
           })),
           user: updatedBooking.user,
         },
-        promoted: Array.isArray(reply.promoted) ? reply.promoted : [],
+        // Task 3.4: waitlisted bookings the core just granted (now BOOKED or PENDING).
+        promoted: await promotedIds(prisma, reply.promoted),
       });
     }),
   );
@@ -305,14 +299,29 @@ export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
           ? 'WAITLISTED'
           : (hasRestrictedResource ? 'PENDING' : 'BOOKED');
 
-        const updatedBooking = await prisma.booking.update({
-          where: { id: booking.id },
-          data: { status },
-          include: {
-            items: { include: { resource: true } },
-            user: { select: { id: true, name: true, email: true } },
-          },
-        });
+        let updatedBooking;
+        try {
+          // Only a booking that is still PROCESSING is written. A waitlisted one can
+          // be promoted by someone else's cancellation before this line runs; then
+          // the promotion has already set BOOKED or PENDING, and that must stay.
+          updatedBooking = await prisma.booking.update({
+            where: status === 'WAITLISTED' ? { id: booking.id, status: 'PROCESSING' } : { id: booking.id },
+            data: { status },
+            include: {
+              items: { include: { resource: true } },
+              user: { select: { id: true, name: true, email: true } },
+            },
+          });
+        } catch (error) {
+          if (error?.code !== 'P2025' || status !== 'WAITLISTED') throw error;
+          updatedBooking = await prisma.booking.findUnique({
+            where: { id: booking.id },
+            include: {
+              items: { include: { resource: true } },
+              user: { select: { id: true, name: true, email: true } },
+            },
+          });
+        }
 
         return res.status(201).json({
           booking: {

@@ -27,7 +27,8 @@ beforeEach(() => {
       findMany: jest.fn(async () => resources),
     },
     booking: {
-      findMany: jest.fn(async () => bookings),
+      // Task 3.4: the waitlist replay asks for WAITLISTED bookings; there are none here.
+      findMany: jest.fn(async ({ where }) => (where.status === 'WAITLISTED' ? [] : bookings)),
     },
   };
 

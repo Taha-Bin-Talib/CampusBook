@@ -230,7 +230,12 @@ paths:
     delete:
       tags: [Bookings]
       summary: Cancel a booking
-      description: The booking owner or an administrator may cancel it.
+      description: >-
+        The booking owner or an administrator may cancel it. A WAITLISTED booking
+        can be cancelled too (it leaves the queue). Cancelling frees the slot, and
+        the core books waiting requests that now fit, first come, first served;
+        their ids are returned in `promoted` and they become BOOKED (or PENDING
+        for a restricted lab).
       parameters:
         - name: id
           in: path
@@ -250,6 +255,7 @@ paths:
                     $ref: '#/components/schemas/Booking'
                   promoted:
                     type: array
+                    description: Waitlisted bookings that were booked because of this cancellation
                     items:
                       type: integer
         '400':
@@ -268,8 +274,14 @@ paths:
   /claims:
     post:
       tags: [Claims]
-      summary: Submit a resource claim
-      description: Claims are evaluated by the booking core.
+      summary: Declare a maximum equipment need (Banker's algorithm)
+      description: >-
+        Declares the most units of each equipment pool the user's group may need
+        between `start` and `end` (the Banker's "Max"). Labs cannot be claimed.
+        The core refuses a claim that is larger than the pool
+        (INSUFFICIENT_UNITS), smaller than what the group already holds
+        (EXCEEDS_CLAIM) or that could lead to deadlock (UNSAFE_STATE). Accepted
+        claims are saved and restored after a restart.
       requestBody:
         required: true
         content:
@@ -287,10 +299,27 @@ paths:
                   status:
                     type: string
                     example: CLAIMED
+                  claim:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                      start:
+                        type: string
+                        format: date-time
+                      end:
+                        type: string
+                        format: date-time
+                      max:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/BookingItemRequest'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
         '409':
           $ref: '#/components/responses/ConflictError'
         '503':
