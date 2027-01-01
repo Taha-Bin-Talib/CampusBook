@@ -37,6 +37,8 @@ export function createApp(deps) {
     requireAuth = (_req, _res, next) => next(),
     frontendOrigin = 'http://localhost:3000',
     coreTimeoutMs = 3000,
+    // The clock for "in the past" and "14 days ahead" checks. Tests pass a fixed one.
+    now = () => Date.now(),
   } = deps;
 
   const app = express();
@@ -104,13 +106,13 @@ export function createApp(deps) {
   app.use(
     '/api/bookings',
     requireAuth,
-    bookingsRouter({ prisma, sendToCore, coreTimeoutMs }),
+    bookingsRouter({ prisma, sendToCore, coreTimeoutMs, now }),
   );
 
   app.use(
     '/api/claims',
     requireAuth,
-    claimsRouter({ prisma, sendToCore, coreTimeoutMs }),
+    claimsRouter({ prisma, sendToCore, coreTimeoutMs, now }),
   );
 
   app.use(

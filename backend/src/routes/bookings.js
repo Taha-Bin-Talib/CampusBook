@@ -16,12 +16,27 @@ const bookingSchema = z.object({
   waitlist: z.boolean().optional().default(false),
 }).strict();
 
-export function validateBookingWindow(start, end) {
+// Bookings open up to 14 days ahead (AGENTS.md 5.1): today plus the next 13 days.
+export const BOOKING_DAYS_AHEAD = 14;
+const PKT_MS = 5 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function validateBookingWindow(start, end, nowMs = Date.now()) {
   const startMs = Date.parse(start);
   const endMs = Date.parse(end);
 
   if (endMs <= startMs) {
     throw validationError('Booking end must be after its start');
+  }
+
+  // Task 4.4: the API, not only the form, refuses slots that have already
+  // started and slots past the 14-day window.
+  if (startMs <= nowMs) {
+    throw validationError('This time has already started. Pick a later slot.');
+  }
+  const todayStartPkt = Math.floor((nowMs + PKT_MS) / DAY_MS) * DAY_MS - PKT_MS;
+  if (endMs > todayStartPkt + BOOKING_DAYS_AHEAD * DAY_MS) {
+    throw validationError(`Bookings open up to ${BOOKING_DAYS_AHEAD} days ahead. Pick an earlier date.`);
   }
 
   if (
@@ -67,7 +82,7 @@ function coreFailure(reply) {
   throw new AppError('INTERNAL', 500, 'Unexpected reply from the booking core');
 }
 
-export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
+export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000, now = () => Date.now() }) {
   const router = Router();
 
   router.get(
@@ -205,7 +220,7 @@ export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
       }
 
       const { items, start, end, waitlist } = parsed.data;
-      const { slotStart, slotEnd } = validateBookingWindow(start, end);
+      const { slotStart, slotEnd } = validateBookingWindow(start, end, now());
 
       if (!req.user?.id) {
         throw new AppError('UNAUTHENTICATED', 401, 'Please log in');

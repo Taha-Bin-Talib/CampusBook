@@ -17,24 +17,66 @@ Lab and equipment booking for students and lab attendants at UMT's School of Sys
 
 ## How the OS core works
 
-The heart of CampusBook is `bookingd`, a booking engine written in C++17 that runs on Linux as a daemon (a program that keeps running in the background). The web backend sends it every booking request, and it decides who gets each slot.
+The heart of CampusBook is `bookingd`, a booking engine written in C++17 that runs on Linux as a daemon (a program that keeps running in the background). The REST API sends it every booking, cancellation and availability question, and the core alone decides who gets each slot. The database only records what the core decided.
 
-```
- Express API ──JSON over Unix socket──▶ accept thread ──▶ bounded job queue ──▶ worker threads (N)
-                                                                                  │
-                                       per-resource mutexes (locked in ID order) ◀┘
-                                       Banker's safety check per time slot
-                                       slot bitmaps + FIFO waitlists
+```mermaid
+flowchart LR
+  API["Express API<br/>(core/client.js)"] -- "one JSON request per line<br/>/tmp/campusbook.sock" --> ACC
+  subgraph bookingd["bookingd (one process)"]
+    direction LR
+    ACC["Accept loop<br/>poll() every 250 ms"] -- "submit(fd)<br/>blocks when full" --> Q[("Bounded queue<br/>1024 connections<br/>mutex + 2 condition variables")]
+    Q --> W1["Worker 1"]
+    Q --> W2["Worker 2"]
+    Q --> WN["Worker N<br/>(--workers, default 4)"]
+    W1 & W2 & WN --> P["Protocol<br/>parse, validate, reply"]
+    P --> S["Store<br/>one mutex per lab / pool<br/>units used per 30-min slot<br/>FIFO waitlist per resource"]
+    S --> B["Banker's check<br/>isSafe() per slot"]
+  end
+  SIG["SIGINT / SIGTERM"] -. "sets an atomic flag" .-> ACC
 ```
 
-- **Unix domain socket.** `bookingd` listens on `/tmp/campusbook.sock` using `socket`, `bind`, `listen` and `accept`. Messages are newline-delimited JSON: `BOOK`, `CANCEL`, `QUERY` and `PING`.
-- **Thread pool.** One thread accepts connections and puts them into a bounded queue built from a mutex and two condition variables (a producer-consumer queue). N worker threads take requests from it.
-- **One lock per resource.** Each lab and piece of equipment has its own mutex, so bookings for different resources never wait for each other.
-- **Deadlock prevention.** A request for several resources locks them in ascending ID order. Every thread uses the same order, so no circular wait can form.
-- **Banker's algorithm.** For each time slot the engine tracks the `Available`, `Max` and `Allocation` matrices per equipment type. A request is granted only if the system stays in a safe state; otherwise it goes on the waitlist.
-- **Signals.** `sigaction` handles SIGTERM and SIGINT for a clean shutdown (closing the socket and removing its file) and ignores SIGPIPE.
-- **Recovery.** Confirmed bookings are stored in PostgreSQL, and when `bookingd` restarts it rebuilds its state from them.
-- **Demo switch.** `--no-locks` turns locking off, so the double-booking problem can be shown side by side with the fix.
+**What happens to one booking**
+
+1. The API opens a connection to the Unix socket and writes one line, for example `{"op":"BOOK","bookingId":42,"groupId":"7","slotStart":17674,"slotEnd":17676,"items":[{"resourceId":1,"units":1}],"waitlist":true}`. That is SST Lab 1 on Mon 4 Jan 2027, 10:00–11:00 Pakistan time: a slot is a 30-minute step counted from 1 Jan 2026 00:00 UTC.
+2. The accept loop hands the connection to the thread pool. A worker reads lines until the client closes (or stays idle for 30 seconds) and answers each one with one JSON line.
+3. For `BOOK`, the store locks every resource the request touches, **in ascending ID order**. It checks every slot (all or nothing), runs the Banker's check for equipment, then books it, refuses it with a reason, or puts it on the waitlist. It unlocks, and the worker sends the reply.
+
+**The OS ideas, and where they are in the code**
+
+| Idea | What the core does | Code |
+|---|---|---|
+| Sockets (IPC) | `socket`, `bind`, `listen(SOMAXCONN)`, `accept` on a Unix domain socket. A stale socket file is removed at start. `send` uses `MSG_NOSIGNAL`, so a client that disappears cannot kill the process. | `src/server.cpp` |
+| Producer–consumer | One accept thread produces connections. N worker threads consume them from a bounded queue built from a mutex and two condition variables (`notEmpty`, `notFull`). When the queue is full, the producer waits instead of using more memory. | `src/thread_pool.cpp` |
+| Mutual exclusion | Each lab and equipment pool has its own `std::mutex`, so bookings for different resources never wait for each other. A separate small mutex guards only the booking records and is never held while slots are checked. | `src/store.cpp` |
+| Deadlock prevention | Of the four deadlock conditions, the core breaks **circular wait**: every thread locks resources in the same order (ascending ID), so no cycle of waiting threads can form. An equipment booking locks every equipment pool, because the Banker's check reads all of them. | `Store::lockSet` |
+| Deadlock avoidance (Banker's algorithm) | Each equipment pool is a resource type and each group is a process. `Max` comes from `CLAIM` (or equals what the group holds). Before granting equipment, the core checks every slot with the textbook safety algorithm (Work, Finish, Need ≤ Work) and refuses with `UNSAFE_STATE` if any slot would become unsafe. Asking past your claim is `EXCEEDS_CLAIM`. | `src/bankers.cpp` |
+| Waiting without busy-waiting | With `"waitlist": true`, a request refused because the slot is full (or unsafe) joins a first-come, first-served queue (`std::deque`) on its first resource. `CANCEL` then locks every resource in ID order, frees the booking, and books the oldest waiters that now fit. Their IDs come back in `promoted`. | `Store::cancel`, `Store::promoteWaiters` |
+| Readers–writer lock | `LOAD` (the full state sent by the API at startup) takes a `std::shared_mutex` exclusively. Every other operation takes it shared, so normal requests run in parallel and never see a half-loaded state. | `src/protocol.cpp` |
+| Signals | `sigaction` installs a handler for SIGINT and SIGTERM that only sets a lock-free `std::atomic<int>` flag. The accept loop wakes from `poll()` at least every 250 ms, sees the flag, stops accepting, lets the workers finish, closes the socket and removes its file. SIGPIPE is ignored. | `src/server.cpp` |
+| Recovery | The core keeps its state in memory. When the API starts (or the core restarts), `sync.js` sends `LOAD` with every active booking, then the saved claims, then the waitlist in its original order. | `backend/src/core/sync.js` |
+
+**The protocol.** One JSON object per line, in both directions:
+
+| Op | Does |
+|---|---|
+| `PING` | Health check; replies `PONG` |
+| `LOAD` | Replaces all resources and bookings (startup only) |
+| `BOOK` | Books all items for the slot range, or refuses with a reason, or waitlists |
+| `CANCEL` | Frees a booking (or takes it off the waitlist); returns `promoted` |
+| `CLAIM` | Declares a group's maximum equipment need (Banker's `Max`) |
+| `QUERY` | Units free per slot for one resource |
+| `STATS` | Request, booked, refused and waitlisted counts |
+
+Refusal reasons are `SLOT_TAKEN`, `INSUFFICIENT_UNITS`, `UNSAFE_STATE`, `EXCEEDS_CLAIM`, `INVALID_RANGE` and `DUPLICATE_BOOKING_ID`. The web app turns them into plain sentences.
+
+**Seeing the race.** `bookingd --no-locks` turns every lock off and adds a 100 µs gap between checking a slot and taking it, which makes the race from a textbook visible. On the same machine, 500 concurrent requests for 20 slots gave:
+
+| Mode | Booked | Double-booked slots |
+|---|---|---|
+| `--no-locks` | 62 | 17 |
+| Locks on | 20 | 0 |
+
+*(Measured locally on 1 Jan 2027 with `node scripts/loadtest.js --requests 500 --slots 20`. The numbers from the deployed server are in [Results](#results).)* The core's 49 tests also run under ThreadSanitizer (`make -C core tsan`) with no data races reported. The step-by-step demo is in [docs/demo/under-the-hood.md](docs/demo/under-the-hood.md).
 
 ## Architecture
 

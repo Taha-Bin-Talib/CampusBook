@@ -28,7 +28,7 @@ const REFUSAL_MESSAGES = {
   INVALID_RANGE: 'The claim\u2019s end must be after its start.',
 };
 
-export function claimsRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
+export function claimsRouter({ prisma, sendToCore, coreTimeoutMs = 3000, now = () => Date.now() }) {
   const router = Router();
 
   router.post(
@@ -45,7 +45,7 @@ export function claimsRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
         throw validationError(details[0]?.message || 'Invalid claim', details);
       }
       const { start, end, max } = parsed.data;
-      const { slotStart, slotEnd } = validateBookingWindow(start, end);
+      const { slotStart, slotEnd } = validateBookingWindow(start, end, now());
 
       // Combine repeated pools, as the core would.
       const totals = new Map();
