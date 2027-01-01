@@ -1,28 +1,23 @@
 'use client';
-
-import { useEffect, useState } from 'react';
+// Booking form (task 3.3, restyled). Opens pre-filled when you pick a free slot
+// in the calendar (/book?resourceId=…&start=…&end=…).
+import { ArrowRight, CalendarCheck, Clock3, MapPin } from 'lucide-react';
 import Link from 'next/link';
-import { api, errorMessage } from '@/lib/api';
-import { useSession } from '@/lib/useSession';
-import FormField from '@/components/FormField';
-import Loading from '@/components/Loading';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
 import ErrorState from '@/components/ErrorState';
 import EmptyState from '@/components/EmptyState';
-
-const inputClass =
-  'mt-1 block min-h-11 w-full rounded-md border border-slate-400 bg-white px-3 py-2 text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600';
-
-function todayInPakistan() {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Karachi',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
-}
+import PageHeader from '@/components/PageHeader';
+import { Handoff, Skeleton } from '@/components/ui/Skeleton';
+import StatusBadge from '@/components/ui/StatusBadge';
+import Switch from '@/components/ui/Switch';
+import { api, errorMessage } from '@/lib/api';
+import { requireAuth } from '@/lib/auth';
+import { pktDateKey, pktTime, todayPkt } from '@/lib/calendar';
+import { fmtRange } from '@/lib/format';
+import { refusalMessage } from '@/lib/reasons';
+import { button, card, input, label as labelClass } from '@/lib/ui';
+import { useSession } from '@/lib/useSession';
 
 function makeTimes() {
   const times = [];
@@ -34,312 +29,344 @@ function makeTimes() {
   }
   return times;
 }
-
 const TIMES = makeTimes();
 
 function toPakistanIso(date, time) {
   return new Date(`${date}T${time}:00+05:00`).toISOString();
 }
 
-function statusMessage(status) {
-  const messages = {
-    BOOKED: 'Your booking has been confirmed.',
-    PENDING: 'Your booking is waiting for admin approval.',
-    WAITLISTED: 'You have been added to the waitlist.',
-  };
-
-  return messages[status] || `Booking status: ${status}`;
+// The first slot that can still be booked: the next half hour today, or
+// tomorrow at 08:00 once today is over.
+function firstFreeDefault() {
+  const now = Date.now();
+  const today = todayPkt(now);
+  const t = pktTime(new Date(now).toISOString());
+  const next = TIMES.find((x) => x > t && x < '20:00');
+  if (next && TIMES.indexOf(next) + 2 < TIMES.length) {
+    return { date: today, start: next, end: TIMES[TIMES.indexOf(next) + 2] };
+  }
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  return { date: tomorrow, start: '08:00', end: '09:00' };
 }
 
-function statusStyle(status) {
-  if (status === 'BOOKED') return 'border-green-300 bg-green-50 text-green-900';
-  if (status === 'PENDING') return 'border-amber-300 bg-amber-50 text-amber-900';
-  if (status === 'WAITLISTED') return 'border-blue-300 bg-blue-50 text-blue-900';
-  return 'border-slate-300 bg-slate-50 text-slate-900';
+function minutesBetween(a, b) {
+  const [ah, am] = a.split(':').map(Number);
+  const [bh, bm] = b.split(':').map(Number);
+  return bh * 60 + bm - (ah * 60 + am);
 }
 
-export default function BookPage() {
+function duration(a, b) {
+  const m = minutesBetween(a, b);
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return [h ? `${h} h` : '', rest ? `${rest} min` : ''].filter(Boolean).join(' ');
+}
+
+const RESULT_TEXT = {
+  BOOKED: 'The slot is yours.',
+  PENDING: 'A lab attendant needs to approve this booking. You will see the decision in My bookings.',
+  WAITLISTED: 'The slot is full, so you are on the waitlist. If it frees up, it becomes yours automatically.',
+};
+
+function FormSkeleton() {
+  return (
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <div className={`${card} space-y-5 p-6`}>
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="space-y-2">
+            <Skeleton className="h-4 w-32" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ))}
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-10 w-40" />
+      </div>
+      <Skeleton className="h-56 w-full rounded-card" />
+    </div>
+  );
+}
+
+function BookForm() {
+  const router = useRouter();
+  const params = useSearchParams();
   const { token } = useSession();
 
-  const [resources, setResources] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [resources, setResources] = useState(null);
   const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [result, setResult] = useState(null);
 
-  const [resourceId, setResourceId] = useState('');
+  // Pre-fill from the calendar link, if there is one.
+  const qStart = params.get('start');
+  const qEnd = params.get('end');
+  const [resourceId, setResourceId] = useState(params.get('resourceId') || '');
   const [units, setUnits] = useState('1');
-  const [date, setDate] = useState(() => todayInPakistan());
-  const [startTime, setStartTime] = useState('08:00');
-  const [endTime, setEndTime] = useState('09:00');
+  const [initial] = useState(firstFreeDefault);
+  const [date, setDate] = useState(() => (qStart ? pktDateKey(qStart) : initial.date));
+  const [startTime, setStartTime] = useState(() => (qStart ? pktTime(qStart) : initial.start));
+  const [endTime, setEndTime] = useState(() => (qEnd ? pktTime(qEnd) : initial.end));
   const [waitlist, setWaitlist] = useState(false);
 
   useEffect(() => {
+    requireAuth(router);
+  }, [router]);
+
+  useEffect(() => {
+    if (!token) return undefined;
     let active = true;
-
-    async function loadResources() {
-      try {
-        const data = await api.get('/api/resources');
+    api
+      .get('/api/resources')
+      .then((data) => {
         if (!active) return;
-
-        setResources(data.resources || []);
-
-        if (data.resources?.length) {
-          setResourceId(String(data.resources[0].id));
-        }
-      } catch (err) {
-        if (active) setLoadError(errorMessage(err));
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    loadResources();
-
+        const list = data.resources || [];
+        setResources(list);
+        setLoadError('');
+        setResourceId((id) => (list.some((r) => String(r.id) === id) ? id : list[0] ? String(list[0].id) : ''));
+      })
+      .catch((err) => active && setLoadError(errorMessage(err)));
     return () => {
       active = false;
     };
-  }, []);
+  }, [token, reload]);
 
-  const selectedResource = resources.find(
-    (resource) => String(resource.id) === resourceId,
-  );
+  const selected = resources?.find((r) => String(r.id) === resourceId);
+  const isLab = selected?.kind === 'LAB';
 
   async function handleSubmit(event) {
     event.preventDefault();
     setFormError('');
     setResult(null);
 
-    if (!selectedResource) {
-      setFormError('Please select a resource.');
-      return;
+    if (!selected) return setFormError('Choose a lab or equipment.');
+    const n = isLab ? 1 : Number(units);
+    if (!Number.isInteger(n) || n < 1 || n > selected.units) {
+      return setFormError(`Choose between 1 and ${selected.units} units.`);
     }
-
-    if (Number(units) < 1 || Number(units) > selectedResource.units) {
-      setFormError(`Choose between 1 and ${selectedResource.units} units.`);
-      return;
-    }
-
-    if (!date || !startTime || !endTime || endTime <= startTime) {
-      setFormError('End time must be later than start time.');
-      return;
-    }
+    if (!date || endTime <= startTime) return setFormError('The end time must be after the start time.');
 
     setSubmitting(true);
-
     try {
       const data = await api.post('/api/bookings', {
-        items: [{
-          resourceId: selectedResource.id,
-          units: Number(units),
-        }],
+        items: [{ resourceId: selected.id, units: n }],
         start: toPakistanIso(date, startTime),
         end: toPakistanIso(date, endTime),
         waitlist,
       });
-
-      const booking = data.booking || data;
-      setResult({
-        status: booking.status,
-        id: booking.id,
-        message: statusMessage(booking.status),
-      });
+      setResult(data.booking || data);
     } catch (err) {
-      setFormError(errorMessage(err));
+      if (err && err.status === 401) return router.replace('/login?next=%2Fbook');
+      setFormError(refusalMessage(err));
     } finally {
       setSubmitting(false);
     }
   }
 
-  if (!token) {
-    return (
-      <section className="mx-auto max-w-2xl py-10">
-        <EmptyState
-          title="Log in to make a booking"
-          message="You need to be signed in before booking labs or equipment."
-        >
-          <Link
-            href="/login"
-            className="min-h-11 rounded-md bg-indigo-700 px-5 py-3 font-medium text-white hover:bg-indigo-800"
-          >
-            Log in
-          </Link>
-        </EmptyState>
-      </section>
-    );
-  }
-
-  if (loading) return <Loading label="Loading available resources..." />;
-
+  if (!token) return null;
   if (loadError) {
-    return (
-      <ErrorState
-        title="Could not load resources"
-        message={loadError}
-        onRetry={() => window.location.reload()}
-      />
-    );
+    return <ErrorState title="Could not load the labs and equipment" message={loadError} onRetry={() => setReload((n) => n + 1)} />;
+  }
+  if (resources && resources.length === 0) {
+    return <EmptyState title="Nothing to book yet" message="There are no labs or equipment to book at the moment." />;
   }
 
-  if (!resources.length) {
-    return (
-      <EmptyState
-        title="No resources available"
-        message="There are currently no labs or equipment available for booking."
-      />
-    );
-  }
+  const labs = resources?.filter((r) => r.kind === 'LAB') || [];
+  const equipment = resources?.filter((r) => r.kind === 'EQUIPMENT') || [];
+  const validTime = endTime > startTime;
 
   return (
-    <section className="mx-auto max-w-2xl py-8">
-      <h1 className="text-3xl font-bold text-slate-900">Book a resource</h1>
-      <p className="mt-2 text-slate-600">
-        Choose a lab or equipment and select your preferred booking slot.
-        Bookings are available from 08:00 to 20:00 Pakistan time.
-      </p>
-
-      {result && (
-        <div
-          role="status"
-          className={`mt-6 rounded-lg border p-4 ${statusStyle(result.status)}`}
-        >
-          <h2 className="font-semibold">{result.message}</h2>
-          {result.id && <p className="mt-1 text-sm">Booking ID: {result.id}</p>}
-          <p className="mt-2 text-sm">
-            Your booking request has been submitted successfully.
-          </p>
+    <Handoff ready={Boolean(resources)} skeleton={<FormSkeleton />} label="Loading the booking form">
+      {result ? (
+        <div role="status" className={`${card} mb-6 flex flex-wrap items-center justify-between gap-4 p-5`}>
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-ok-soft text-ok">
+              <CalendarCheck size={18} strokeWidth={1.5} aria-hidden="true" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="font-semibold text-ink">Booking #{result.id}</p>
+                <StatusBadge status={result.status} />
+              </div>
+              <p className="mt-0.5 text-sm text-ink-2">{RESULT_TEXT[result.status] || 'Your request was sent.'}</p>
+            </div>
+          </div>
+          <Link href="/my-bookings" className={button.secondary}>
+            Open My bookings
+            <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
+          </Link>
         </div>
-      )}
+      ) : null}
 
-      <form
-        onSubmit={handleSubmit}
-        className="mt-6 space-y-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-      >
-        <div>
-          <label htmlFor="resource" className="block font-medium text-slate-900">
-            Lab or equipment
-          </label>
-          <select
-            id="resource"
-            value={resourceId}
-            onChange={(event) => {
-              setResourceId(event.target.value);
-              setUnits('1');
-            }}
-            className={inputClass}
-            required
-          >
-            {resources.map((resource) => (
-              <option key={resource.id} value={resource.id}>
-                {resource.name} ({resource.kind})
-                {resource.restricted ? ' — Requires approval' : ''}
-              </option>
-            ))}
-          </select>
-          {selectedResource && (
-            <p className="mt-1 text-sm text-slate-600">
-              {selectedResource.location || 'Location not specified'} ·
-              {' '}{selectedResource.units} unit(s) available in total
-              {selectedResource.restricted ? ' · Admin approval required' : ''}
-            </p>
-          )}
-        </div>
-
-        <FormField
-          id="units"
-          label="Number of units"
-          type="number"
-          min="1"
-          max={selectedResource?.units || 1}
-          value={units}
-          onChange={(event) => setUnits(event.target.value)}
-          required
-        />
-
-        <FormField
-          id="booking-date"
-          label="Booking date"
-          type="date"
-          min={todayInPakistan()}
-          value={date}
-          onChange={(event) => setDate(event.target.value)}
-          required
-        />
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <form onSubmit={handleSubmit} noValidate className={`${card} space-y-5 p-5 sm:p-6`}>
           <div>
-            <label htmlFor="start-time" className="block font-medium text-slate-900">
-              Start time
+            <label htmlFor="resource" className={labelClass}>
+              Lab or equipment
             </label>
             <select
-              id="start-time"
-              value={startTime}
-              onChange={(event) => {
-                setStartTime(event.target.value);
-                if (endTime <= event.target.value) {
-                  const next = TIMES.find((time) => time > event.target.value);
-                  if (next) setEndTime(next);
-                }
+              id="resource"
+              value={resourceId}
+              onChange={(e) => {
+                setResourceId(e.target.value);
+                setUnits('1');
               }}
-              className={inputClass}
-              required
+              className={`${input} mt-1.5`}
             >
-              {TIMES.filter((time) => time < '20:00').map((time) => (
-                <option key={time} value={time}>{time}</option>
-              ))}
+              <optgroup label="Labs">
+                {labs.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                    {r.restricted ? ' (needs approval)' : ''}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Equipment">
+                {equipment.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.units} in the pool)
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
 
-          <div>
-            <label htmlFor="end-time" className="block font-medium text-slate-900">
-              End time
-            </label>
-            <select
-              id="end-time"
-              value={endTime}
-              onChange={(event) => setEndTime(event.target.value)}
-              className={inputClass}
-              required
-            >
-              {TIMES.filter((time) => time > startTime).map((time) => (
-                <option key={time} value={time}>{time}</option>
-              ))}
-            </select>
+          <div className={`grid gap-4 ${isLab ? 'sm:grid-cols-1' : 'sm:grid-cols-[1fr_140px]'}`}>
+            <div>
+              <label htmlFor="booking-date" className={labelClass}>
+                Date
+              </label>
+              <input
+                id="booking-date"
+                type="date"
+                min={todayPkt()}
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className={`${input} mt-1.5`}
+              />
+            </div>
+            {!isLab ? (
+              <div>
+                <label htmlFor="units" className={labelClass}>
+                  Units
+                </label>
+                <input
+                  id="units"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max={selected?.units || 1}
+                  value={units}
+                  onChange={(e) => setUnits(e.target.value)}
+                  className={`${input} mt-1.5 tabular-nums`}
+                />
+              </div>
+            ) : null}
           </div>
-        </div>
 
-        <label className="flex items-start gap-3 rounded-md border border-slate-200 p-3">
-          <input
-            type="checkbox"
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="start-time" className={labelClass}>
+                From
+              </label>
+              <select
+                id="start-time"
+                value={startTime}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setStartTime(v);
+                  if (endTime <= v) setEndTime(TIMES.find((t) => t > v) || endTime);
+                }}
+                className={`${input} mt-1.5 tabular-nums`}
+              >
+                {TIMES.filter((t) => t < '20:00').map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="end-time" className={labelClass}>
+                Until
+              </label>
+              <select id="end-time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className={`${input} mt-1.5 tabular-nums`}>
+                {TIMES.filter((t) => t > startTime).map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <Switch
             checked={waitlist}
-            onChange={(event) => setWaitlist(event.target.checked)}
-            className="mt-1 h-4 w-4 accent-indigo-700"
+            onChange={setWaitlist}
+            label="Join the waitlist if the slot is full"
+            description="If someone cancels, the slot becomes yours automatically."
           />
-          <span>
-            <span className="block font-medium text-slate-900">
-              Join waitlist if the slot is unavailable
-            </span>
-            <span className="mt-1 block text-sm text-slate-600">
-              If the requested slot cannot be booked, ask to be placed on the waitlist.
-            </span>
-          </span>
-        </label>
 
-        {formError && (
-          <p role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800">
-            {formError}
+          {formError ? (
+            <p role="alert" className="rounded-control border border-bad/25 bg-bad-soft px-3 py-2.5 text-sm text-ink">
+              {formError}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button type="submit" disabled={submitting} className={button.primary}>
+              {submitting ? 'Booking' : selected?.restricted ? 'Request booking' : 'Book slot'}
+            </button>
+            <Link href="/calendar" className={button.quiet}>
+              Open the calendar
+            </Link>
+          </div>
+        </form>
+
+        <aside className={`${card} p-5`} aria-label="Summary">
+          <p className="text-xs font-medium text-ink-3">Summary</p>
+          <p className="mt-2 text-lg font-semibold text-ink">
+            {selected ? selected.name : '—'}
+            {!isLab && selected ? <span className="font-normal text-ink-2"> × {units || 1}</span> : null}
           </p>
-        )}
+          <dl className="mt-4 space-y-3 text-sm">
+            <div className="flex items-start gap-3">
+              <dt className="sr-only">When</dt>
+              <Clock3 size={16} strokeWidth={1.5} aria-hidden="true" className="mt-0.5 shrink-0 text-ink-3" />
+              <dd className="tabular-nums text-ink">
+                {validTime && date ? fmtRange(toPakistanIso(date, startTime), toPakistanIso(date, endTime)) : 'Choose a time'}
+                {validTime ? <span className="block text-ink-3">{duration(startTime, endTime)}</span> : null}
+              </dd>
+            </div>
+            {selected?.location ? (
+              <div className="flex items-start gap-3">
+                <dt className="sr-only">Where</dt>
+                <MapPin size={16} strokeWidth={1.5} aria-hidden="true" className="mt-0.5 shrink-0 text-ink-3" />
+                <dd className="text-ink">{selected.location}</dd>
+              </div>
+            ) : null}
+          </dl>
+          {selected?.restricted ? (
+            <p className="mt-4 rounded-control bg-warn-soft px-3 py-2 text-sm text-warn">
+              This lab needs a lab attendant’s approval before it is yours.
+            </p>
+          ) : null}
+          <p className="mt-4 border-t border-line pt-4 text-xs leading-5 text-ink-3">
+            Bookings are 30-minute slots between 08:00 and 20:00 Pakistan time, up to 14 days ahead.
+          </p>
+        </aside>
+      </div>
+    </Handoff>
+  );
+}
 
-        <button
-          type="submit"
-          disabled={submitting}
-          className="min-h-11 w-full rounded-md bg-indigo-700 px-5 py-3 font-semibold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
-        >
-          {submitting ? 'Submitting booking...' : 'Submit booking'}
-        </button>
-      </form>
-    </section>
+export default function BookPage() {
+  return (
+    <div className="page-enter">
+      <PageHeader title="Book a lab or equipment" description="Choose what you need and when. The core checks every slot, so nothing is ever double booked." />
+      <Suspense fallback={<FormSkeleton />}>
+        <BookForm />
+      </Suspense>
+    </div>
   );
 }

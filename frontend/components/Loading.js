@@ -1,12 +1,14 @@
-// Shown while data is on its way. role="status" lets screen readers announce it.
-export default function Loading({ label = 'Loading…' }) {
+// Generic loading state: a few skeleton lines instead of a spinner.
+// role="status" lets screen readers announce it.
+import { Skeleton } from '@/components/ui/Skeleton';
+
+export default function Loading({ label = 'Loading' }) {
   return (
-    <div role="status" className="flex items-center justify-center gap-3 py-12 text-slate-600">
-      <span
-        aria-hidden="true"
-        className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-600"
-      />
-      <span>{label}</span>
+    <div role="status" className="space-y-3 py-6">
+      <span className="sr-only">{label}</span>
+      <Skeleton className="h-7 w-48" />
+      <Skeleton className="h-4 w-80 max-w-full" />
+      <Skeleton className="mt-6 h-40 w-full" />
     </div>
   );
 }

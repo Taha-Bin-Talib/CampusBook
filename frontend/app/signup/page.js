@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
+import AuthLayout from '@/components/AuthLayout';
 import FormField from '@/components/FormField';
+import { button } from '@/lib/ui';
 import { api } from '@/lib/api';
 import { getToken, saveSession } from '@/lib/auth';
 import { formErrors } from '@/lib/formErrors';
@@ -66,17 +68,15 @@ export default function SignupPage() {
   }
 
   return (
-    <section className="mx-auto max-w-md py-4">
-      <h1 className="text-3xl font-bold text-slate-900">Sign up</h1>
-      <p className="mt-2 text-slate-700">Create an account to book SST labs and equipment.</p>
+    <AuthLayout title="Create your account" description="Book SST labs and equipment with your UMT email.">
 
-      <form onSubmit={onSubmit} noValidate className="mt-6 space-y-5">
+      <form onSubmit={onSubmit} noValidate className="mt-8 space-y-4">
         {errors.message ? (
           <div
             ref={alertRef}
             tabIndex={-1}
             role="alert"
-            className="rounded-md border border-red-300 bg-red-50 px-4 py-3 text-red-900"
+            className="rounded-control border border-bad/25 bg-bad-soft px-3 py-2.5 text-sm text-ink"
           >
             {errors.message}
           </div>
@@ -124,18 +124,18 @@ export default function SignupPage() {
         <button
           type="submit"
           disabled={submitting}
-          className="min-h-11 w-full rounded-md bg-indigo-700 px-5 py-2 font-medium text-white hover:bg-indigo-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-70"
+          className={`${button.primary} h-11 w-full`}
         >
-          {submitting ? 'Creating account…' : 'Create account'}
+          {submitting ? 'Creating account' : 'Create account'}
         </button>
 
-        <p className="text-slate-700">
+        <p className="text-sm text-ink-2">
           Already have an account?{' '}
-          <Link href="/login" className="font-medium text-indigo-800 underline">
+          <Link href="/login" className="font-medium text-accent-ink underline-offset-4 hover:underline">
             Log in
           </Link>
         </p>
       </form>
-    </section>
+    </AuthLayout>
   );
 }

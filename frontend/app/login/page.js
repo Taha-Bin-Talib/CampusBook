@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
+import AuthLayout from '@/components/AuthLayout';
 import FormField from '@/components/FormField';
+import { button } from '@/lib/ui';
 import Loading from '@/components/Loading';
 import { api } from '@/lib/api';
 import { getToken, safeNextPath, saveSession } from '@/lib/auth';
@@ -51,13 +53,13 @@ function LoginForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate className="mt-6 space-y-5">
+    <form onSubmit={onSubmit} noValidate className="mt-8 space-y-4">
       {errors.message ? (
         <div
           ref={alertRef}
           tabIndex={-1}
           role="alert"
-          className="rounded-md border border-red-300 bg-red-50 px-4 py-3 text-red-900"
+          className="rounded-control border border-bad/25 bg-bad-soft px-3 py-2.5 text-sm text-ink"
         >
           {errors.message}
         </div>
@@ -86,14 +88,14 @@ function LoginForm() {
       <button
         type="submit"
         disabled={submitting}
-        className="min-h-11 w-full rounded-md bg-indigo-700 px-5 py-2 font-medium text-white hover:bg-indigo-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-70"
+        className={`${button.primary} h-11 w-full`}
       >
-        {submitting ? 'Logging in…' : 'Log in'}
+        {submitting ? 'Logging in' : 'Log in'}
       </button>
 
-      <p className="text-slate-700">
+      <p className="text-sm text-ink-2">
         No account yet?{' '}
-        <Link href="/signup" className="font-medium text-indigo-800 underline">
+        <Link href="/signup" className="font-medium text-accent-ink underline-offset-4 hover:underline">
           Sign up
         </Link>
       </p>
@@ -103,13 +105,11 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <section className="mx-auto max-w-md py-4">
-      <h1 className="text-3xl font-bold text-slate-900">Log in</h1>
-      <p className="mt-2 text-slate-700">Use the email and password you signed up with.</p>
+    <AuthLayout title="Log in" description="Use the email and password you signed up with.">
       {/* useSearchParams needs a Suspense boundary so the page can still be built ahead of time. */}
       <Suspense fallback={<Loading />}>
         <LoginForm />
       </Suspense>
-    </section>
+    </AuthLayout>
   );
 }
