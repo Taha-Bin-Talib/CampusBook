@@ -1,117 +1,104 @@
 'use client';
-
-import { useCallback, useEffect, useMemo, useState } from 'react';
+// Booking history (task 3.3, restyled): every booking, filtered by status on
+// the server, searched here, and exported as CSV for Excel.
+import { Download, History } from 'lucide-react';
 import Link from 'next/link';
-import { api, errorMessage } from '@/lib/api';
-import { getToken } from '@/lib/auth';
-import { useSession } from '@/lib/useSession';
-import Loading from '@/components/Loading';
-import ErrorState from '@/components/ErrorState';
+import { useRouter } from 'next/navigation';
+import { useEffect, useMemo, useState } from 'react';
 import EmptyState from '@/components/EmptyState';
+import ErrorState from '@/components/ErrorState';
+import PageHeader from '@/components/PageHeader';
+import PillTabs from '@/components/ui/PillTabs';
+import SearchExpand from '@/components/ui/SearchExpand';
+import { Handoff, Skeleton } from '@/components/ui/Skeleton';
+import StatusBadge from '@/components/ui/StatusBadge';
+import { api, errorMessage } from '@/lib/api';
+import { getToken, requireAuth } from '@/lib/auth';
+import { fmtItems, fmtRange, fmtStamp } from '@/lib/format';
+import { button, card } from '@/lib/ui';
+import { useSession } from '@/lib/useSession';
 
-const STATUSES = [
-  'PROCESSING',
-  'BOOKED',
-  'PENDING',
-  'WAITLISTED',
-  'CANCELLED',
-  'REJECTED',
+const FILTERS = [
+  { value: '', label: 'All' },
+  { value: 'BOOKED', label: 'Booked' },
+  { value: 'PENDING', label: 'Pending' },
+  { value: 'WAITLISTED', label: 'Waitlisted' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+  { value: 'REJECTED', label: 'Rejected' },
 ];
 
-function formatDate(value) {
-  return value
-    ? new Date(value).toLocaleString('en-PK', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-        timeZone: 'Asia/Karachi',
-      })
-    : '—';
+function TableSkeleton() {
+  return (
+    <div className={`${card} overflow-hidden`}>
+      <div className="border-b border-line bg-canvas px-4 py-3">
+        <Skeleton className="h-3.5 w-64" />
+      </div>
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i} className="flex items-center gap-6 border-b border-line px-4 py-3.5 last:border-0">
+          <Skeleton className="h-3.5 w-10" />
+          <Skeleton className="h-3.5 w-36" />
+          <Skeleton className="h-3.5 w-28" />
+          <Skeleton className="h-3.5 flex-1" />
+          <Skeleton className="h-3.5 w-20" />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export default function AdminHistoryPage() {
+  const router = useRouter();
   const { token, user } = useSession();
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
-  const [bookings, setBookings] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [result, setResult] = useState({ status: null, bookings: null });
   const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
-
-  const loadHistory = useCallback(async () => {
-    try {
-      setError('');
-      const query = status ? `?status=${encodeURIComponent(status)}` : '';
-      const data = await api.get(`/api/admin/history${query}`);
-      setBookings(data.bookings || []);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [status]);
+  const isAdmin = user?.role === 'ADMIN';
 
   useEffect(() => {
-    if (!token || user?.role !== 'ADMIN') return;
+    requireAuth(router);
+  }, [router]);
 
+  useEffect(() => {
+    if (!token || !isAdmin) return undefined;
     let active = true;
     const query = status ? `?status=${encodeURIComponent(status)}` : '';
-
-    api.get(`/api/admin/history${query}`)
+    api
+      .get(`/api/admin/history${query}`)
       .then((data) => {
-        if (active) {
-          setBookings(data.bookings || []);
-          setError('');
-        }
+        if (!active) return;
+        setResult({ status, bookings: data.bookings || [] });
+        setError('');
       })
-      .catch((err) => {
-        if (active) setError(errorMessage(err));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
+      .catch((err) => active && setError(errorMessage(err)));
     return () => {
       active = false;
     };
-  }, [token, user?.role, status]);
+  }, [token, isAdmin, status, reload]);
 
-  const filteredBookings = useMemo(() => {
+  // Only show rows that belong to the filter currently chosen.
+  const bookings = result.status === status ? result.bookings : null;
+
+  const rows = useMemo(() => {
     const term = search.trim().toLowerCase();
-    if (!term) return bookings;
-
-    return bookings.filter((booking) => {
-      const resourceNames = (booking.items || [])
-        .map((item) => item.resourceName)
-        .join(' ');
-
-      return [
-        booking.id,
-        booking.user?.name,
-        booking.user?.email,
-        booking.status,
-        resourceNames,
-      ].some((value) => String(value || '').toLowerCase().includes(term));
-    });
+    if (!bookings || !term) return bookings || [];
+    return bookings.filter((b) =>
+      [b.id, b.user?.name, b.user?.email, b.status, fmtItems(b.items)].some((v) => String(v || '').toLowerCase().includes(term)),
+    );
   }, [bookings, search]);
 
   async function exportCsv() {
     setExporting(true);
     setExportError('');
-
     try {
-      const baseUrl = (
-        process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
-      ).replace(/\/+$/, '');
-
+      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/+$/, '');
       const query = status ? `?status=${encodeURIComponent(status)}` : '';
       const response = await fetch(`${baseUrl}/api/admin/history/export${query}`, {
-        headers: {
-          Accept: 'text/csv',
-          Authorization: `Bearer ${getToken()}`,
-        },
+        headers: { Accept: 'text/csv', Authorization: `Bearer ${getToken()}` },
       });
-
       if (!response.ok) {
         let message = `Export failed (HTTP ${response.status}).`;
         try {
@@ -122,181 +109,115 @@ export default function AdminHistoryPage() {
         }
         throw new Error(message);
       }
-
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'campusbook-booking-history.csv';
+      link.download = `campusbook-history${status ? `-${status.toLowerCase()}` : ''}.csv`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      setExportError(err.message || 'Could not export booking history.');
+      setExportError(err.message || 'Could not export the booking history.');
     } finally {
       setExporting(false);
     }
   }
 
-  if (!token) {
+  if (!token) return null;
+  if (!isAdmin) {
     return (
-      <EmptyState
-        title="Log in required"
-        message="Please log in with an administrator account to view booking history."
-      >
-        <Link href="/login" className="font-medium text-indigo-700 underline">
-          Log in
+      <EmptyState icon={History} title="For lab attendants only" message="Booking history is for the lab attendants.">
+        <Link href="/" className={button.secondary}>
+          Go to the overview
         </Link>
       </EmptyState>
     );
   }
 
-  if (user?.role !== 'ADMIN') {
-    return (
-      <EmptyState
-        title="Access denied"
-        message="You do not have permission to view booking history."
-      >
-        <Link href="/" className="font-medium text-indigo-700 underline">
-          Return home
-        </Link>
-      </EmptyState>
-    );
-  }
-
-  if (loading) return <Loading label="Loading booking history..." />;
+  const th = 'px-4 py-2.5 text-left text-xs font-medium text-ink-3';
+  const td = 'px-4 py-3 align-top text-sm';
 
   return (
-    <section className="mx-auto max-w-6xl py-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-3xl font-bold text-slate-900">Booking history</h1>
-          <p className="mt-2 text-slate-600">
-            Review bookings, filter records and export a CSV file.
-          </p>
-        </div>
-        <Link
-          href="/admin"
-          className="min-h-11 rounded-md border border-indigo-700 px-4 py-2 font-medium text-indigo-700 hover:bg-indigo-50"
-        >
-          Back to admin
-        </Link>
+    <div className="page-enter">
+      <PageHeader title="Booking history" description="Every booking, newest first. The CSV opens in Excel.">
+        <button type="button" onClick={exportCsv} disabled={exporting} className={button.secondary}>
+          <Download size={16} strokeWidth={1.75} aria-hidden="true" />
+          {exporting ? 'Exporting' : status ? 'Export these as CSV' : 'Export CSV'}
+        </button>
+      </PageHeader>
+
+      {exportError ? (
+        <p role="alert" className="mb-4 rounded-card border border-bad/25 bg-bad-soft px-4 py-3 text-sm text-ink">
+          {exportError}
+        </p>
+      ) : null}
+
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <PillTabs label="Status" value={status} onChange={setStatus} options={FILTERS} />
+        <SearchExpand value={search} onChange={setSearch} label="Search bookings" placeholder="ID, student, email or lab" />
       </div>
 
-      <div className="mt-6 grid gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-2">
-        <div>
-          <label htmlFor="status-filter" className="block font-medium text-slate-900">
-            Filter by status
-          </label>
-          <select
-            id="status-filter"
-            value={status}
-            onChange={(event) => setStatus(event.target.value)}
-            className="mt-1 min-h-11 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
-          >
-            <option value="">All statuses</option>
-            {STATUSES.map((value) => (
-              <option key={value} value={value}>{value}</option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label htmlFor="history-search" className="block font-medium text-slate-900">
-            Search bookings
-          </label>
-          <input
-            id="history-search"
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Booking ID, student, email or resource"
-            className="mt-1 min-h-11 w-full rounded-md border border-slate-300 px-3 py-2"
-          />
-        </div>
-
-        <div className="sm:col-span-2">
-          <button
-            type="button"
-            onClick={exportCsv}
-            disabled={exporting}
-            className="min-h-11 rounded-md bg-indigo-700 px-5 py-2 font-medium text-white hover:bg-indigo-800 disabled:opacity-50"
-          >
-            {exporting ? 'Preparing export...' : 'Export CSV for Excel'}
-          </button>
-          <p className="mt-2 text-sm text-slate-500">
-            The export follows the selected status filter.
-          </p>
-          {exportError && (
-            <p role="alert" className="mt-2 text-sm text-red-700">{exportError}</p>
+      {error && !bookings ? (
+        <ErrorState title="Could not load the history" message={error} onRetry={() => setReload((n) => n + 1)} />
+      ) : (
+        <Handoff key={status} ready={bookings !== null} skeleton={<TableSkeleton />} label="Loading history">
+          {rows.length === 0 ? (
+            <EmptyState icon={History} title="No bookings match" message={search ? 'Try another search.' : 'There are no bookings with this status yet.'} />
+          ) : (
+            <div className={`${card} overflow-x-auto`}>
+              <table className="w-full min-w-[760px] border-collapse">
+                <caption className="sr-only">Booking history</caption>
+                <thead className="border-b border-line bg-canvas">
+                  <tr>
+                    <th scope="col" className={th}>
+                      ID
+                    </th>
+                    <th scope="col" className={th}>
+                      Student
+                    </th>
+                    <th scope="col" className={th}>
+                      Booked
+                    </th>
+                    <th scope="col" className={th}>
+                      When
+                    </th>
+                    <th scope="col" className={th}>
+                      Status
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {rows.map((b) => (
+                    <tr key={b.id} className="transition-colors duration-[var(--dur-fast)] hover:bg-canvas">
+                      <td className={`${td} tabular-nums text-ink-3`}>#{b.id}</td>
+                      <td className={td}>
+                        <p className="text-ink">{b.user?.name || 'Unknown'}</p>
+                        <p className="text-xs text-ink-3">{b.user?.email}</p>
+                      </td>
+                      <td className={`${td} text-ink`}>{fmtItems(b.items)}</td>
+                      <td className={`${td} tabular-nums`}>
+                        <p className="text-ink">{fmtRange(b.start, b.end)}</p>
+                        <p className="text-xs text-ink-3">sent {fmtStamp(b.createdAt)}</p>
+                      </td>
+                      <td className={td}>
+                        <StatusBadge status={b.status} />
+                        {b.rejectReason ? <p className="mt-1 max-w-56 text-xs text-ink-3">{b.rejectReason}</p> : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-        </div>
-      </div>
-
-      {error && (
-        <div className="mt-6">
-          <ErrorState
-            title="Could not load booking history"
-            message={error}
-            onRetry={loadHistory}
-          />
-        </div>
+        </Handoff>
       )}
-
-      {!error && filteredBookings.length === 0 && (
-        <div className="mt-6">
-          <EmptyState
-            title="No matching bookings"
-            message="Try changing the status filter or search term."
-          />
-        </div>
-      )}
-
-      {!error && filteredBookings.length > 0 && (
-        <div className="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white">
-          <table className="w-full min-w-[850px] border-collapse text-left text-sm">
-            <thead className="bg-slate-100 text-slate-800">
-              <tr>
-                <th className="p-3">Booking</th>
-                <th className="p-3">Student</th>
-                <th className="p-3">Resources</th>
-                <th className="p-3">Start</th>
-                <th className="p-3">End</th>
-                <th className="p-3">Status</th>
-                <th className="p-3">Rejection reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredBookings.map((booking) => (
-                <tr key={booking.id} className="border-t border-slate-200 align-top">
-                  <td className="p-3 font-medium text-slate-900">#{booking.id}</td>
-                  <td className="p-3">
-                    <p className="font-medium">{booking.user?.name || 'Unknown'}</p>
-                    <p className="text-slate-500">{booking.user?.email || '—'}</p>
-                  </td>
-                  <td className="p-3">
-                    {(booking.items || []).map((item) => (
-                      <p key={item.resourceId}>
-                        {item.resourceName} ({item.units})
-                      </p>
-                    ))}
-                  </td>
-                  <td className="p-3">{formatDate(booking.start)}</td>
-                  <td className="p-3">{formatDate(booking.end)}</td>
-                  <td className="p-3">{booking.status}</td>
-                  <td className="max-w-xs whitespace-normal p-3">
-                    {booking.rejectReason || '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="border-t border-slate-200 px-3 py-3 text-sm text-slate-600">
-            Showing {filteredBookings.length} booking(s).
-          </p>
-        </div>
-      )}
-    </section>
+      {bookings ? (
+        <p className="mt-3 text-xs tabular-nums text-ink-3">
+          {rows.length} of {bookings.length} bookings
+        </p>
+      ) : null}
+    </div>
   );
 }
