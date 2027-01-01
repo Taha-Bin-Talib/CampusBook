@@ -66,6 +66,7 @@ beforeEach(() => {
 
 function app(prisma, user = ALICE) {
   return createApp({
+    now: () => Date.parse('2027-01-01T00:00:00Z'), // fixed clock: the dates below are in the future
     prisma,
     sendToCore: core,
     requireAuth: (req, _res, next) => {

@@ -85,6 +85,7 @@ beforeEach(() => {
 
 function makeApp() {
   return createApp({
+    now: () => Date.parse('2027-01-01T00:00:00Z'), // fixed clock: the dates below are in the future
     prisma,
     sendToCore: core,
     requireAuth: authenticatedUser,
@@ -134,6 +135,7 @@ describe('DELETE /api/bookings/:id', () => {
 
   test('another user cannot cancel the booking', async () => {
     const otherUserApp = createApp({
+    now: () => Date.parse('2027-01-01T00:00:00Z'), // fixed clock: the dates below are in the future
       prisma,
       sendToCore: core,
       requireAuth: (req, _res, next) => {
