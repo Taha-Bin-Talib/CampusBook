@@ -82,7 +82,7 @@ function coreFailure(reply) {
   throw new AppError('INTERNAL', 500, 'Unexpected reply from the booking core');
 }
 
-export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000, now = () => Date.now() }) {
+export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000, now = () => Date.now(), expireStale }) {
   const router = Router();
 
   router.get(
@@ -91,6 +91,8 @@ export function bookingsRouter({ prisma, sendToCore, coreTimeoutMs = 3000, now =
       if (!req.user?.id) {
         throw new AppError('UNAUTHENTICATED', 401, 'Please log in');
       }
+      // Close this and other requests whose time has come, so the list is current.
+      if (expireStale) await expireStale();
 
       const bookings = await prisma.booking.findMany({
         where: { userId: req.user.id },
