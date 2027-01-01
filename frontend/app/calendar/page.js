@@ -92,8 +92,8 @@ function Slot({ cell, resourceId, mine, now, isLab }) {
         aria-label={label}
         className={`${box} group border border-line bg-surface text-ink-3 transition-[border-color,background-color,color] duration-[var(--dur-fast)] hover:border-accent hover:bg-accent-soft hover:text-accent-ink`}
       >
-        <span className="tabular-nums group-hover:hidden">{isLab ? <span className="md:hidden">Free</span> : `${cell.free} free`}</span>
-        <span className="hidden font-medium group-hover:inline">Book</span>
+        <span className="tabular-nums group-hover:hidden group-focus-visible:hidden">{isLab ? 'Free' : `${cell.free} free`}</span>
+        <span className="hidden font-medium group-hover:inline group-focus-visible:inline">Book</span>
         <NowLine cell={cell} now={now} />
       </Link>
     );
