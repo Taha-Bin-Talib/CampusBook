@@ -3,6 +3,7 @@ import { getPrisma } from './lib/prisma.js';
 import { sendToCore } from './core/client.js';
 import { requireAuth } from './middleware/auth.js';
 import { syncCoreWithRetry } from './core/sync.js';
+import { makeExpirer } from './lib/expire.js';
 
 // Load backend/.env when it exists.
 // On Render, environment variables are already provided.
@@ -28,6 +29,15 @@ async function startServer() {
       coreTimeoutMs,
     });
 
+    // Close PENDING/WAITLISTED bookings whose time has come: once now, then
+    // every minute, and (at most every 10 s) before the admin queue or
+    // My bookings is listed.
+    const expireStale = makeExpirer({ prisma, sendToCore, coreTimeoutMs });
+    const closed = await expireStale(true);
+    if (closed) console.log(`Closed ${closed} request(s) whose time had passed.`);
+    const expiryTimer = setInterval(() => expireStale(true), 60_000);
+    expiryTimer.unref();
+
     // Start the API with M3 authentication enabled.
     const app = createApp({
       prisma,
@@ -35,6 +45,7 @@ async function startServer() {
       frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:3000',
       coreTimeoutMs,
       requireAuth,
+      expireStale,
     });
 
     const server = app.listen(port, () => {
@@ -44,6 +55,7 @@ async function startServer() {
     function shutdown(signal) {
       console.log(`${signal} received, shutting down`);
 
+      clearInterval(expiryTimer);
       server.close(async () => {
         await prisma.$disconnect();
         process.exit(0);

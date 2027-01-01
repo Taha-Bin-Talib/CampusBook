@@ -39,6 +39,9 @@ export function createApp(deps) {
     coreTimeoutMs = 3000,
     // The clock for "in the past" and "14 days ahead" checks. Tests pass a fixed one.
     now = () => Date.now(),
+    // Closes PENDING/WAITLISTED bookings whose time has come (lib/expire.js).
+    // server.js passes one; tests leave it out.
+    expireStale,
   } = deps;
 
   const app = express();
@@ -106,7 +109,7 @@ export function createApp(deps) {
   app.use(
     '/api/bookings',
     requireAuth,
-    bookingsRouter({ prisma, sendToCore, coreTimeoutMs, now }),
+    bookingsRouter({ prisma, sendToCore, coreTimeoutMs, now, expireStale }),
   );
 
   app.use(
@@ -118,7 +121,7 @@ export function createApp(deps) {
   app.use(
     '/api/admin',
     requireAuth,
-    adminRouter({ prisma, sendToCore, coreTimeoutMs }),
+    adminRouter({ prisma, sendToCore, coreTimeoutMs, now, expireStale }),
   );
 
   // Route not found.

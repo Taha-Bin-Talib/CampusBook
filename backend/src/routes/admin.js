@@ -49,7 +49,7 @@ const bookingInclude = {
   user: { select: { id: true, name: true, email: true } },
 };
 
-export function adminRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
+export function adminRouter({ prisma, sendToCore, coreTimeoutMs = 3000, now = () => Date.now(), expireStale }) {
   const router = Router();
 
   // Every admin endpoint requires an authenticated ADMIN user.
@@ -68,6 +68,8 @@ export function adminRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
   router.get(
     '/bookings/pending',
     asyncHandler(async (_req, res) => {
+      // Close requests whose time has come before showing the queue.
+      if (expireStale) await expireStale();
       const bookings = await prisma.booking.findMany({
         where: { status: 'PENDING' },
         orderBy: { createdAt: 'asc' },
@@ -92,6 +94,14 @@ export function adminRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
 
       if (booking.status !== 'PENDING') {
         throw new AppError('CONFLICT', 409, 'Only pending bookings can be approved');
+      }
+
+      if (new Date(booking.start).getTime() <= now()) {
+        throw new AppError(
+          'CONFLICT',
+          409,
+          'This booking has already started, so it can no longer be approved. It is closed automatically.',
+        );
       }
 
       const updated = await prisma.booking.update({
@@ -133,7 +143,10 @@ export function adminRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
         { timeoutMs: coreTimeoutMs },
       );
 
-      if (!reply || reply.ok !== true || reply.status !== 'CANCELLED') {
+      // A booking the core no longer holds (for example one whose time passed
+      // before the last restart) has nothing to free, so it can still be rejected.
+      const unknownToCore = reply?.ok !== true && reply?.error?.code === 'UNKNOWN_BOOKING';
+      if (!unknownToCore && (!reply || reply.ok !== true || reply.status !== 'CANCELLED')) {
         coreFailure(reply);
       }
 
@@ -149,7 +162,7 @@ export function adminRouter({ prisma, sendToCore, coreTimeoutMs = 3000 }) {
       return res.json({
         booking: bookingResponse(updated),
         // Task 3.4: rejecting frees the slot, which may promote waitlisted bookings.
-        promoted: await promotedIds(prisma, reply.promoted),
+        promoted: unknownToCore ? [] : await promotedIds(prisma, reply.promoted),
       });
     }),
   );
